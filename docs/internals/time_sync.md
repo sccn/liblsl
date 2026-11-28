@@ -211,8 +211,17 @@ waves barely move a median fit. Guard rails:
 - The history is cleared when the inlet recovers
   (`reset_timeoffset_on_recovery`) and while same-clock detection reports 0.
 
-`remote_time` and `uncertainty` still describe the most recent wave's chosen
-probe, not the fit.
+Once the fit is active, `remote_time` is aligned to the query instant
+(`lsl_clock() - correction`), while `uncertainty` still describes the most
+recent wave's lowest probe RTT.
+
+Drift compensation is on by default (60 s); the sample-level error of the
+returned correction was 3–15× lower with it on every measured pair. Its main
+downside is on hosts whose steady clock is actively steered: a Linux machine
+under a PTP servo (`phc2sys` slewing `CLOCK_MONOTONIC`), or large NTP slews
+right after boot or resume. A sudden clock-rate change there is followed more
+slowly than without it (numbers below). Set `TimeDriftWindow = 0` on such
+hosts.
 
 Measured on wired LANs (macOS, Linux, Windows 10; logged probe rounds replayed
 through the estimator offline): with a
@@ -224,8 +233,8 @@ pair, 30 min) the error after removing its constant part fell from 1.4 µs to
 0.6 µs (95th percentile). It does nothing for the constant asymmetry described
 above (about 30 µs on that pair), which is usually the larger error. The price
 is the reaction to a sudden clock rate change: a synthetic 10 s, 50 ppm rate
-excursion gave up to about 420 µs of error, above 100 µs for about 16 s, versus
-about 130 µs for 2 s without the option; no such change occurred in the 30 min
+excursion gave a peak error of 330–490 µs, above 100 µs for 12–25 s, versus
+134 µs for 2 s without the option; no such change occurred in the 30 min
 recordings. Short clock jerks of 16–48 µs from a PTP servo were followed about
 as well as without the option at the default interval, and worse at 0.5 s.
 Windows longer than 60 s were worse on pairs whose drift rate wanders (up to 3×
