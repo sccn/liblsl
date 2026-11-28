@@ -1,5 +1,6 @@
 #include "util/strfuns.hpp"
 #include <catch2/catch_all.hpp>
+#include <pugixml.hpp>
 
 // clazy:excludeall=non-pod-global-static
 
@@ -56,4 +57,15 @@ TEST_CASE("split_headerline", "[string][basic]") {
 	CHECK(test_split_headerline(":", "", ""));
 	// comment in key (?!)
 	CHECK(!test_split_headerline("wha;t:??", "", ""));
+}
+
+TEST_CASE("xpath literals round-trip any string", "[string][basic]") {
+	CHECK(lsl::xpath_literal("EEG") == "'EEG'");
+	CHECK(lsl::xpath_literal("Bob's EEG") == "\"Bob's EEG\"");
+	CHECK(lsl::xpath_literal("'a\"b'") == "concat('', \"'\", 'a\"b', \"'\", '')");
+	pugi::xml_document doc;
+	for (const std::string value : {"", "EEG", "Bob's EEG", "say \"hi\"", "'Bob's \"EEG\"'"}) {
+		INFO(value);
+		CHECK(pugi::xpath_query(lsl::xpath_literal(value).c_str()).evaluate_string(doc) == value);
+	}
 }
