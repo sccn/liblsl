@@ -135,6 +135,7 @@ TEST_CASE("udp_server piggybacks exact post-send t2_tx in trailing tx token", "[
 
 	const double t0_1 = 100.125;
 	const std::string rep1 = exchange(77, t0_1);
+	std::this_thread::sleep_for(std::chrono::milliseconds(5));
 	const double t0_2 = 100.25;
 	const std::string rep2 = exchange(77, t0_2);
 

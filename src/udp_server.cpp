@@ -169,10 +169,11 @@ void udp_server::drain_outlet_tx_timestamps() {
 	for (const auto &entry : drained_tx_) {
 		for (auto &pr : peer_replies_) {
 			if (pr.has_tx_ts_id && !pr.tx_resolved && pr.tx_ts_id == entry.first) {
-				pr.t2_tx = entry.second;
-				pr.tx_resolved = true;
 				const double lag = entry.second - pr.t2_before;
+				// Reject out-of-range TX stamps (e.g. if OPT_ID ever drifted after a send error).
 				if (lag >= 0.0 && lag < 0.01) {
+					pr.t2_tx = entry.second;
+					pr.tx_resolved = true;
 					tx_lag_history_.push_back(lag);
 					if (tx_lag_history_.size() > 64) tx_lag_history_.pop_front();
 				}
@@ -260,7 +261,7 @@ void udp_server::process_timedata_request(
 	append_dbl(rx.best());
 	append_char(',');
 	append_dbl(t2_before + tx_lag);
-	if (prev) {
+	if (prev && prev->tx_resolved) {
 		append_char(',');
 		append_int(prev->wave_id);
 		append_char(',');

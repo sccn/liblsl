@@ -45,13 +45,14 @@ public:
 		double intercept{0.0};
 		double slope{0.0};
 		double t_ref{0.0};
-		double max_extrap{15.0};
+		double max_lookback{15.0}; // covers the full fitted window [t_start, t_ref]
+		double max_extrap{15.0};   // forward extrapolation bound past t_ref
 		bool fitted{false};
 
 		/// Offset (= local - remote) at local time t (clamped).
 		double predict_local(double t) const noexcept {
 			if (!fitted) return intercept;
-			const double dt = std::clamp(t - t_ref, -max_extrap, max_extrap);
+			const double dt = std::clamp(t - t_ref, -max_lookback, max_extrap);
 			return intercept + slope * dt;
 		}
 
@@ -60,7 +61,7 @@ public:
 			if (!fitted) return intercept;
 			const double denom = 1.0 - slope;
 			const double approx_dt = denom > 0.0 ? (remote_t + intercept - t_ref) / denom : 0.0;
-			const double dt = std::clamp(approx_dt, -max_extrap, max_extrap);
+			const double dt = std::clamp(approx_dt, -max_lookback, max_extrap);
 			return intercept + slope * dt;
 		}
 	};
@@ -133,18 +134,20 @@ public:
 	}
 
 	/// The offset at local time t (the latest round's offset while no fit is usable).
-	/// Extrapolation beyond the newest sample is clamped to +/-kMaxExtrap seconds.
+	/// Forward extrapolation past the newest sample is clamped to +kMaxExtrap seconds; lookback
+	/// covers the full fitted window (at least -kMaxExtrap).
 	/// Only valid after at least one add()/add_wave() since the last clear().
 	double predict(double t) const {
 		if (!fitted_) return latest_offset_;
-		const double dt = std::clamp(t - t_ref_, -kMaxExtrap, kMaxExtrap);
+		const double dt = std::clamp(t - t_ref_, -max_lookback_, kMaxExtrap);
 		return intercept_ + slope_ * dt;
 	}
 
 	/// Snapshot of the current linear model (for sample-timestamp conversion in time_postprocessor).
 	linear_model model() const {
-		if (!fitted_) return linear_model{latest_offset_, 0.0, 0.0, kMaxExtrap, false};
-		return linear_model{intercept_, slope_, t_ref_, kMaxExtrap, true};
+		if (!fitted_)
+			return linear_model{latest_offset_, 0.0, 0.0, kMaxExtrap, kMaxExtrap, false};
+		return linear_model{intercept_, slope_, t_ref_, max_lookback_, kMaxExtrap, true};
 	}
 
 	bool empty() const { return rounds_.empty(); }
@@ -239,6 +242,7 @@ private:
 		slope_ = slope;
 		intercept_ = intercept;
 		t_ref_ = t_ref;
+		max_lookback_ = std::max(kMaxExtrap, t_ref - rounds_.front().t);
 		fitted_ = true;
 	}
 
@@ -247,7 +251,8 @@ private:
 	bool fitted_{false};
 	bool multi_probe_{false};
 	double latest_offset_{0};
-	double slope_{0}, intercept_{0}, t_ref_{0}, sigma_{0}, min_rtt_{0}, first_miss_t_{0};
+	double slope_{0}, intercept_{0}, t_ref_{0}, max_lookback_{kMaxExtrap}, sigma_{0}, min_rtt_{0},
+		first_miss_t_{0};
 	int misses_{0};
 	bool miss_positive_{false};
 };

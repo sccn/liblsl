@@ -70,8 +70,8 @@ double time_postprocessor::process_internal(double value) {
 			if (now > next_query_time_) {
 				auto fetch_model = [this]() {
 					if (query_model_) return query_model_();
-					return drift_estimator::linear_model{
-						query_correction_(), 0.0, 0.0, drift_estimator::kMaxExtrap, false};
+					return drift_estimator::linear_model{query_correction_(), 0.0, 0.0,
+						drift_estimator::kMaxExtrap, drift_estimator::kMaxExtrap, false};
 				};
 				last_model_ = fetch_model();
 				samples_since_last_clocksync_ = 0;

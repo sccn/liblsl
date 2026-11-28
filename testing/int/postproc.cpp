@@ -127,15 +127,15 @@ TEST_CASE("postprocessing refreshes promptly on low-rate streams", "[basic][time
 }
 
 TEST_CASE("postprocessing extrapolates drift at sample timestamp", "[basic][timesync]") {
-	// Drift model: offset = 10.0 + 100 ppm * (t_local - 1000.0)
-	lsl::drift_estimator::linear_model model{10.0, 100e-6, 1000.0, 15.0, true};
+	// Drift model: offset = 10.0 + 100 ppm * (t_local - 1000.0) over a 60 s window
+	lsl::drift_estimator::linear_model model{10.0, 100e-6, 1000.0, 60.0, 15.0, true};
 	lsl::time_postprocessor pp(
 		[]() { return 10.0; }, []() { return 100.0; }, []() { return false; },
 		[&]() { return model; });
 	pp.set_options(proc_clocksync);
 
-	// Samples spanning 4 seconds around t_ref = 1000.0 (buffered chunk pulled all at once)
-	for (double dt : {-2.0, 0.0, 1.0, 2.0}) {
+	// Samples spanning 30 s back (inside window) to 2 s forward
+	for (double dt : {-30.0, -2.0, 0.0, 1.0, 2.0}) {
 		const double true_local = 1000.0 + dt;
 		const double true_offset = 10.0 + 100e-6 * dt;
 		const double remote_t = true_local - true_offset;

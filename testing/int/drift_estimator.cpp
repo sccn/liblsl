@@ -118,18 +118,24 @@ TEST_CASE("drift estimator clamps extrapolation and maps remote timestamps", "[t
 	}
 	REQUIRE(e.fitted());
 	const double t_ref = 140.0;
-	// Extrapolating 100 s past t_ref must clamp at kMaxExtrap (15 s)
+	// Extrapolating 100 s past t_ref must clamp forward at kMaxExtrap (15 s)
 	const double clamped = e.predict(t_ref + 100.0);
 	const double at_limit = e.predict(t_ref + drift_estimator::kMaxExtrap);
 	CHECK(clamped == Catch::Approx(at_limit));
 
+	// Lookback covers the full fitted window [100, 140] (40 s back is not clamped at -15 s)
+	const double back_30 = e.predict(t_ref - 30.0);
+	CHECK(back_30 == Catch::Approx(5.0 + ppm * 1e-6 * (t_ref - 30.0)).margin(1e-7));
+
 	// Model predict_remote must invert local_t = remote_t + offset(local_t) accurately
 	const auto m = e.model();
 	REQUIRE(m.fitted);
-	const double t_local = t_ref + 3.0;
-	const double true_offset = 5.0 + ppm * 1e-6 * t_local;
-	const double t_remote = t_local - true_offset;
-	CHECK(t_remote + m.predict_remote(t_remote) == Catch::Approx(t_local).margin(1e-7));
+	for (double dt : {-30.0, 3.0}) {
+		const double t_local = t_ref + dt;
+		const double true_offset = 5.0 + ppm * 1e-6 * t_local;
+		const double t_remote = t_local - true_offset;
+		CHECK(t_remote + m.predict_remote(t_remote) == Catch::Approx(t_local).margin(1e-7));
+	}
 }
 
 TEST_CASE("drift estimator add_wave lowest-RTT quartile rejects queued and fast-path outliers",

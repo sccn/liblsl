@@ -157,7 +157,7 @@ private:
 	void receive_next_packet();
 
 	/// Handler that gets called once reception of a time packet has completed
-	void handle_receive_outcome(err_t err, std::size_t len);
+	void handle_receive_outcome(uint64_t sock_gen, err_t err, std::size_t len);
 
 	/// Drain any pending Linux SO_TIMESTAMPING TX timestamps and upgrade sent/received probes
 	void drain_inlet_tx_timestamps();
@@ -233,6 +233,8 @@ private:
 	std::atomic<bool> has_estimate_{false};
 	/// whether a receive operation is pending on time_sock_ (only touched by the time thread)
 	bool receiving_{false};
+	/// incremented each time time_sock_ is reopened so stale abort callbacks are ignored
+	uint64_t sock_gen_{0};
 	/// same-clock detection for tokenless (older) outlets on this machine
 	same_clock_fallback fallback_;
 };

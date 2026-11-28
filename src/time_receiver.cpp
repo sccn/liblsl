@@ -5,6 +5,7 @@
 #include "socket_utils.h"
 #include <algorithm>
 #include <asio/io_context.hpp>
+#include <asio/post.hpp>
 #include <chrono>
 #include <cmath>
 #include <cstdio>
@@ -69,14 +70,25 @@ time_receiver::time_receiver(inlet_connection &conn)
 	conn_.register_onlost(this, &timeoffset_upd_);
 	conn_.register_onrecover(this, [this]() {
 		reset_timeoffset_on_recovery();
-		outlet_addr_ = conn_.get_udp_endpoint();
-		fallback_ = make_fallback(cfg_, outlet_addr_);
-		DLOG_F(INFO, "Set new time service address: %s", outlet_addr_.address().to_string().c_str());
-		// handle outlet switching between IPv4 and IPv6
-		time_sock_.close();
-		time_sock_.open(outlet_addr_.protocol());
-		ts_caps_ = enable_socket_timestamps(time_sock_);
-		tx_ts_counter_ = 0;
+		const auto new_addr = conn_.get_udp_endpoint();
+		// Perform socket close/reopen and state updates exclusively on time_io_ so the time
+		// thread never races with recovery on time_sock_, ts_caps_, or tx_ts_counter_.
+		asio::post(time_io_, [this, new_addr]() {
+			outlet_addr_ = new_addr;
+			fallback_ = make_fallback(cfg_, outlet_addr_);
+			DLOG_F(INFO, "Set new time service address: %s",
+				outlet_addr_.address().to_string().c_str());
+			++sock_gen_;
+			receiving_ = false;
+			asio::error_code ec;
+			time_sock_.close(ec);
+			time_sock_.open(outlet_addr_.protocol(), ec);
+			if (!ec) {
+				ts_caps_ = enable_socket_timestamps(time_sock_);
+				tx_ts_counter_ = 0;
+			}
+			start_time_estimation();
+		});
 	});
 	time_sock_.open(outlet_addr_.protocol());
 	ts_caps_ = enable_socket_timestamps(time_sock_);
@@ -140,7 +152,7 @@ drift_estimator::linear_model time_receiver::time_correction_model(double timeou
 	wait_for_initial_estimate(lock, timeout);
 	if (drift_.fitted()) return drift_.model();
 	return drift_estimator::linear_model{
-		timeoffset_, 0.0, 0.0, drift_estimator::kMaxExtrap, false};
+		timeoffset_, 0.0, 0.0, drift_estimator::kMaxExtrap, drift_estimator::kMaxExtrap, false};
 }
 
 bool time_receiver::was_reset() {
@@ -243,16 +255,19 @@ void time_receiver::send_next_packet(int packet_num) {
 }
 
 void time_receiver::receive_next_packet() {
+	const uint64_t gen = sock_gen_;
 	if (ts_caps_.rx_kernel)
 		async_receive_with_rx_timestamp(time_sock_, recv_buffer_, sizeof(recv_buffer_),
 			remote_endpoint_, rx_ts_,
-			[this](err_t err, std::size_t len) { handle_receive_outcome(err, len); });
+			[this, gen](err_t err, std::size_t len) { handle_receive_outcome(gen, err, len); });
 	else
 		time_sock_.async_receive_from(asio::buffer(recv_buffer_), remote_endpoint_,
-			[this](err_t err, std::size_t len) {
-				rx_ts_ = rx_timestamps{};
-				if (!err) rx_ts_.user = lsl_clock();
-				handle_receive_outcome(err, len);
+			[this, gen](err_t err, std::size_t len) {
+				if (gen == sock_gen_) {
+					rx_ts_ = rx_timestamps{};
+					if (!err) rx_ts_.user = lsl_clock();
+				}
+				handle_receive_outcome(gen, err, len);
 			});
 	// set only once the receive is armed (asio never runs the handler inside the call)
 	receiving_ = true;
@@ -265,12 +280,21 @@ void time_receiver::drain_inlet_tx_timestamps() {
 	for (const auto &entry : drained_tx_) {
 		for (auto &sp : sent_probes_) {
 			if (sp.has_tx_ts_id && !sp.tx_resolved && sp.tx_ts_id == entry.first) {
-				sp.t0_tx = entry.second;
-				sp.tx_resolved = true;
-				for (auto &wp : wave_probes_) {
-					if (wp.has_tx_ext && !wp.same_clock && approx_same_t0(wp.t0_wire, sp.t0_wire)) {
-						wp.t0_tx = entry.second;
-						wp.recompute();
+				const double lag = entry.second - sp.t0_before;
+				// Reject out-of-range TX stamps (e.g. if OPT_ID ever drifted after a send error).
+				if (lag >= 0.0 && lag < 0.01) {
+					sp.t0_tx = entry.second;
+					sp.tx_resolved = true;
+					for (auto &wp : wave_probes_) {
+						if (wp.has_tx_ext && !wp.same_clock &&
+							approx_same_t0(wp.t0_wire, sp.t0_wire)) {
+							const double new_rtt =
+								(wp.t3_rx - entry.second) - (wp.t2_tx - wp.t1_rx);
+							if (new_rtt >= 0.0) {
+								wp.t0_tx = entry.second;
+								wp.recompute();
+							}
+						}
 					}
 				}
 				break;
@@ -279,7 +303,8 @@ void time_receiver::drain_inlet_tx_timestamps() {
 	}
 }
 
-void time_receiver::handle_receive_outcome(err_t err, std::size_t len) {
+void time_receiver::handle_receive_outcome(uint64_t sock_gen, err_t err, std::size_t len) {
+	if (sock_gen != sock_gen_) return;
 	try {
 		if (!err) {
 			// Resolve any kernel TX timestamps for sent probes before computing offset/RTT.
@@ -354,13 +379,17 @@ void time_receiver::handle_receive_outcome(err_t err, std::size_t len) {
 										   t0_before <= t1_user && t2_before <= t3_user;
 				fallback_.add_probe(!clock_id.empty(), t0_before, t1_user, t2_before, t3_user);
 
-				// Upgrade the previous probe in this wave with its exact post-send t2_tx if present.
+				// Upgrade the previous probe in this wave with its exact post-send t2_tx if valid.
 				if (has_tx_ext && has_prev_tx && prev_wave == current_wave_id_) {
 					for (auto &wp : wave_probes_) {
 						if (wp.has_tx_ext && !wp.same_clock &&
 							approx_same_t0(wp.t0_wire, prev_t0)) {
-							wp.t2_tx = prev_t2_tx;
-							wp.recompute();
+							const double new_rtt =
+								(wp.t3_rx - wp.t0_tx) - (prev_t2_tx - wp.t1_rx);
+							if (prev_t2_tx >= wp.t1_rx && new_rtt >= 0.0) {
+								wp.t2_tx = prev_t2_tx;
+								wp.recompute();
+							}
 							break;
 						}
 					}
@@ -384,7 +413,8 @@ void time_receiver::handle_receive_outcome(err_t err, std::size_t len) {
 					wp.t3_rx = t3_user;
 				}
 				wp.recompute();
-				wave_probes_.push_back(wp);
+				// Drop any probe with a negative RTT (e.g. from a corrupted/mismatched stamp).
+				if (wp.rtt >= 0.0) wave_probes_.push_back(wp);
 
 				// Early aggregation: once all probes of this wave have returned, don't wait out
 				// the remaining TimeProbeMaxRTT tail.
@@ -421,7 +451,10 @@ void time_receiver::aggregate_wave() {
 		double best_offset = 0.0, best_rtt = FOREVER;
 		double best_remote_time = 0.0;
 		bool all_same_clock = true;
+		int valid_probes = 0;
 		for (const auto &wp : wave_probes_) {
+			if (wp.rtt < 0.0) continue;
+			++valid_probes;
 			if (!wp.same_clock) all_same_clock = false;
 			if (wp.rtt < best_rtt) {
 				best_rtt = wp.rtt;
@@ -429,6 +462,7 @@ void time_receiver::aggregate_wave() {
 				best_remote_time = wp.remote_time;
 			}
 		}
+		if (valid_probes < cfg_->time_update_minprobes()) return;
 		// tokenless outlet on this machine consistent with offset 0 for several rounds: report 0.
 		// The uncertainty stays best_rtt, the width of the interval the true offset is known to
 		// lie in, which is also how far off 0 could be if the clocks were not the same after all
@@ -439,7 +473,7 @@ void time_receiver::aggregate_wave() {
 		if (!exact_same_clock && cfg_->time_drift_window() > 0) {
 			wave.reserve(wave_probes_.size());
 			for (const auto &wp : wave_probes_)
-				wave.push_back({wp.local_time, 0.0 - wp.offset, wp.rtt});
+				if (wp.rtt >= 0.0) wave.push_back({wp.local_time, 0.0 - wp.offset, wp.rtt});
 		}
 
 		// and notify that the result is available
