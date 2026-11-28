@@ -2,6 +2,7 @@
 #define TIME_POSTPROCESSOR_H
 
 #include "common.h"
+#include "drift_estimator.h"
 #include <cstdint>
 #include <functional>
 #include <mutex>
@@ -10,6 +11,7 @@ namespace lsl {
 
 /// A callback function that allows the post-processor to query state from other objects if needed
 using postproc_callback_t = std::function<double()>;
+using model_callback_t = std::function<drift_estimator::linear_model()>;
 using reset_callback_t = std::function<bool()>;
 
 /// Dejitter / smooth timestamps with a first order recursive least squares filter (RLS).
@@ -48,7 +50,7 @@ class time_postprocessor {
 public:
 	/// Construct a new time post-processor given some callback functions.
 	time_postprocessor(postproc_callback_t query_correction, postproc_callback_t query_srate,
-		reset_callback_t query_reset);
+		reset_callback_t query_reset, model_callback_t query_model = {});
 
 	/**
 	 * Set post-processing options to use.
@@ -75,8 +77,10 @@ private:
 	/// Internal function to process a time stamp.
 	double process_internal(double value);
 
-	/// number of samples seen since last clocksync
-	uint8_t samples_since_last_clocksync;
+	/// number of samples seen since last clocksync check
+	uint8_t samples_since_last_clocksync_;
+	/// sample stride between lsl_clock() refresh checks (adaptive to srate, <= 50)
+	uint8_t samples_between_clocksyncs_;
 
 	// configuration parameters
 	/// a callback function that returns the current nominal sampling rate
@@ -91,12 +95,14 @@ private:
 	// handling of time corrections
 	/// a callback function that returns the current time-correction offset
 	postproc_callback_t query_correction_;
+	/// optional callback returning the full drift model for sample-timestamp conversion
+	model_callback_t query_model_;
 	/// a callback function that returns whether the clock was reset
 	reset_callback_t query_reset_;
 	/// the next time when we query the time-correction offset
 	double next_query_time_;
-	/// last queried correction offset
-	double last_offset_;
+	/// last queried correction model (falls back to constant offset when not fitted)
+	drift_estimator::linear_model last_model_;
 
 	postproc_dejitterer dejitter;
 

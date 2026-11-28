@@ -108,3 +108,53 @@ TEST_CASE("drift estimator clear forgets the history", "[timesync][drift]") {
 	e.add(1000, 5e-3, 300e-6); // e.g. a different host after recovery
 	CHECK(e.predict(1001) == 5e-3);
 }
+
+TEST_CASE("drift estimator clamps extrapolation and maps remote timestamps", "[timesync][drift]") {
+	drift_estimator e(60);
+	constexpr double ppm = 100.0; // +100 ppm (+100 us/s)
+	for (int k = 0; k <= 20; ++k) {
+		const double t = 100.0 + 2.0 * k;
+		e.add(t, 5.0 + ppm * 1e-6 * t, 300e-6);
+	}
+	REQUIRE(e.fitted());
+	const double t_ref = 140.0;
+	// Extrapolating 100 s past t_ref must clamp at kMaxExtrap (15 s)
+	const double clamped = e.predict(t_ref + 100.0);
+	const double at_limit = e.predict(t_ref + drift_estimator::kMaxExtrap);
+	CHECK(clamped == Catch::Approx(at_limit));
+
+	// Model predict_remote must invert local_t = remote_t + offset(local_t) accurately
+	const auto m = e.model();
+	REQUIRE(m.fitted);
+	const double t_local = t_ref + 3.0;
+	const double true_offset = 5.0 + ppm * 1e-6 * t_local;
+	const double t_remote = t_local - true_offset;
+	CHECK(t_remote + m.predict_remote(t_remote) == Catch::Approx(t_local).margin(1e-7));
+}
+
+TEST_CASE("drift estimator add_wave lowest-RTT quartile rejects queued and fast-path outliers",
+	"[timesync][drift]") {
+	drift_estimator e(60);
+	constexpr double ppm = 25.0;
+	for (int w = 0; w < 20; ++w) {
+		std::vector<drift_estimator::round> wave;
+		const double tw = 10.0 + 2.0 * w;
+		for (int p = 0; p < 8; ++p) {
+			const double t = tw + 0.064 * p;
+			const double truth = 1e-3 + ppm * 1e-6 * t;
+			// 5 of 8 probes are queued/coalesced (+200 us RTT, -100 us bias);
+			// every 4th wave also has 1 asymmetric fast-path outlier (-80 us RTT, +55 us bias).
+			if (p == 0 && (w % 4 == 1))
+				wave.push_back({t, truth + 55e-6, 220e-6});
+			else if (p < 3)
+				wave.push_back({t, truth, 300e-6});
+			else
+				wave.push_back({t, truth - 100e-6, 500e-6});
+		}
+		e.add_wave(wave);
+	}
+	REQUIRE(e.fitted());
+	CHECK(e.slope() == Catch::Approx(ppm * 1e-6).margin(2e-6));
+	const double tq = 50.0;
+	CHECK(std::abs(e.predict(tq) - (1e-3 + ppm * 1e-6 * tq)) < 5e-6);
+}

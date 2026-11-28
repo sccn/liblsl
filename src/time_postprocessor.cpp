@@ -15,19 +15,19 @@
 
 using namespace lsl;
 
-/// how many samples have to be seen between clocksyncs?
-const uint8_t samples_between_clocksyncs = 50;
+/// maximum number of samples between lsl_clock() refresh checks on high-rate streams
+const uint8_t max_samples_between_clocksyncs = 50;
 
 time_postprocessor::time_postprocessor(postproc_callback_t query_correction,
-	postproc_callback_t query_srate, reset_callback_t query_reset)
-	: samples_since_last_clocksync(samples_between_clocksyncs),
-	  query_srate_(std::move(query_srate)), options_(proc_none),
+	postproc_callback_t query_srate, reset_callback_t query_reset, model_callback_t query_model)
+	: samples_since_last_clocksync_(max_samples_between_clocksyncs),
+	  samples_between_clocksyncs_(1), query_srate_(std::move(query_srate)), options_(proc_none),
 	  halftime_(api_config::get_instance()->smoothing_halftime()),
 	  break_seconds_(api_config::get_instance()->smoothing_break_threshold_seconds()),
 	  break_samples_(api_config::get_instance()->smoothing_break_threshold_samples()),
-	  query_correction_(std::move(query_correction)), query_reset_(std::move(query_reset)),
-	  next_query_time_(0.0), last_offset_(0.0), last_value_(std::numeric_limits<double>::lowest()) {
-}
+	  query_correction_(std::move(query_correction)), query_model_(std::move(query_model)),
+	  query_reset_(std::move(query_reset)), next_query_time_(0.0), last_model_(),
+	  last_value_(std::numeric_limits<double>::lowest()) {}
 
 void time_postprocessor::set_options(uint32_t options)
 {
@@ -62,26 +62,41 @@ void time_postprocessor::skip_samples(uint32_t skipped_samples) {
 double time_postprocessor::process_internal(double value) {
 	// --- clock synchronization ---
 	if (options_ & proc_clocksync) {
-		// update last correction value if needed (we do this every 50 samples and at most twice per
-		// second)
-		if (++samples_since_last_clocksync > samples_between_clocksyncs &&
-			lsl_clock() > next_query_time_) {
-			last_offset_ = query_correction_();
-			samples_since_last_clocksync = 0;
-			if (query_reset_()) {
-				// reset state to unitialized
-				last_offset_ = query_correction_();
-				last_value_ = std::numeric_limits<double>::lowest();
-				// reset the dejitterer to an uninitialized state so it's
-				// initialized on the next use
-				dejitter = postproc_dejitterer();
+		// Refresh the cached correction model at most twice per second. The sample stride adapts
+		// to srate so high-rate streams avoid calling lsl_clock() every sample, while low-rate
+		// and irregular streams still refresh promptly instead of stalling for 50 samples.
+		if (++samples_since_last_clocksync_ >= samples_between_clocksyncs_) {
+			const double now = lsl_clock();
+			if (now > next_query_time_) {
+				auto fetch_model = [this]() {
+					if (query_model_) return query_model_();
+					return drift_estimator::linear_model{
+						query_correction_(), 0.0, 0.0, drift_estimator::kMaxExtrap, false};
+				};
+				last_model_ = fetch_model();
+				samples_since_last_clocksync_ = 0;
+				const double srate = query_srate_();
+				samples_between_clocksyncs_ =
+					srate > 0.0
+						? static_cast<uint8_t>(std::clamp(
+							  static_cast<int>(srate * 0.25), 1, int(max_samples_between_clocksyncs)))
+						: uint8_t(1);
+				if (query_reset_()) {
+					// reset state to uninitialized
+					last_model_ = fetch_model();
+					last_value_ = std::numeric_limits<double>::lowest();
+					// reset the dejitterer to an uninitialized state so it's
+					// initialized on the next use
+					dejitter = postproc_dejitterer();
+				}
+				next_query_time_ = now + 0.5;
+			} else {
+				samples_since_last_clocksync_ = 0;
 			}
-			next_query_time_ = lsl_clock() + 0.5;
 		}
-		// perform clock synchronization; this is done by adding the last-measured clock offset
-		// value (typically this is used to map the value from the sender's clock to our local
-		// clock)
-		value += last_offset_;
+		// Map the sample's remote timestamp into the local clock (extrapolating drift directly at
+		// `value` when a drift model is fitted, avoiding inter-query sawtooth and buffer lag).
+		value += last_model_.predict_remote(value);
 	}
 
 	// --- jitter removal ---

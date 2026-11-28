@@ -180,15 +180,17 @@ timestamp into the local clock:
 3. Use a robust (outlier-resistant) line fit, so a few bad measurements don't
    tilt the mapping.
 
-### Drift compensation (opt-in)
+### Drift compensation
 
-With `[tuning] TimeDriftWindow` set to a number of seconds (0, the default,
+With `[tuning] TimeDriftWindow` set to a number of seconds (default `60`; `0`
 turns it off), the inlet does a robust version of option 2 itself
-(`src/drift_estimator.h`). It keeps the chosen `(local time, correction, rtt)`
-of each wave from the last `TimeDriftWindow` seconds (at most 256 waves), fits
-a Theil-Sen line to them (slope = median of all pairwise slopes, intercept =
-median of the residuals) after every wave, and `time_correction()` returns that
-line evaluated at the current `lsl_clock()`. That removes the lag of holding a
+(`src/drift_estimator.h`). It feeds all valid probes of each wave from the last
+`TimeDriftWindow` seconds (up to 512 probes) into the estimator, filters to the
+lowest-RTT quartile across the window (rejecting both queued/coalesced packets
+and single-probe asymmetric fast-path outliers), fits a Theil-Sen line to them
+(slope = median of pairwise slopes, intercept = median of residuals), and
+`time_correction()` returns that line evaluated at the current `lsl_clock()`
+(clamped to ±15 s past the newest probe). That removes the lag of holding a
 measurement for up to `TimeUpdateInterval` (at 20 ppm relative drift, 40 µs
 just before the next wave) and averages out the per-wave noise. Single bad
 waves barely move a median fit. Guard rails:
@@ -244,15 +246,17 @@ The work is done in `time_receiver::time_correction`.
 
 - **Return value.** The latest stored correction, in seconds. Add it to a
   timestamp from the outlet's clock to map it into the inlet's clock. With
-  `TimeDriftWindow` > 0 it is the drift-compensated correction for the moment
-  of the call instead (see above).
-- **`remote_time`** is the outlet clock at the chosen probe. **`uncertainty`**
-  is that probe's RTT (an upper bound on the error). To compensate drift, set
-  `TimeDriftWindow` rather than fitting `(remote_time, correction)` pairs:
-  with it on, the correction is for the moment of the call while `remote_time`
-  is from the latest wave, so the pairs don't line up.
+  `TimeDriftWindow` > 0 (default 60 s) it is the drift-compensated correction
+  for the moment of the call instead (see above).
+- **`remote_time`** is the remote clock at the same instant (`lsl_clock() - correction`)
+  once the drift fit is active, or the outlet clock at the chosen probe
+  otherwise. **`uncertainty`** is the most recent wave's lowest probe RTT (an
+  upper bound on the error).
 - **First call.** It starts the time thread and waits until the first wave
-  is aggregated. With defaults that is about 0.64 s on a working network.
+  is aggregated. The initial wave uses tighter probe spacing (at most 25 ms)
+  and aggregates as soon as all `TimeProbeCount` replies arrive, so on a local
+  network the first call typically returns in ~180 ms (falling back to the
+  `TimeProbeMaxRTT` timer if packets are lost).
   Later calls return the stored value at once; the thread keeps updating it in
   the background.
 - **Timeout.** The timeout only applies while no estimate exists yet. If it
@@ -278,11 +282,13 @@ cannot be recovered. The C++ method defaults to `post_ALL`.
 The steps run in this order, each one only if its flag is set:
 
 **`proc_clocksync` (1).** Adds the time correction to every timestamp. The
-inlet does not call `time_correction()` for every sample. It re-queries at
-most every 0.5 s and only after more than 50 samples since the last query.
+inlet caches the drift model from `time_receiver` and refreshes it at most
+every 0.5 s (with an adaptive sample stride capped at 50 samples on high-rate
+streams, and 1 on low-rate or irregular streams). When the drift fit is active,
+each sample's offset is extrapolated directly at the sample's own timestamp
+(avoiding 0.5 s sawtooth steps and buffering lag).
 The first sample always triggers a query. The query is hard-coded in
-`src/stream_inlet_impl.h` (the `stream_inlet_impl` constructor) as
-`time_receiver_.time_correction(5)`, a **5 second timeout**. It does not use
+`src/stream_inlet_impl.h` (the `stream_inlet_impl` constructor) with a **5 second timeout**. It does not use
 the timeout of your pull call. If the outlet clock was reset (see
 Recovery above), the offset is fetched again and the dejitter and monotonize
 states are reset.
@@ -360,7 +366,7 @@ from. Defaults come from `src/api_config.cpp`.
 | `TimeUpdateInterval` | 2.0 s | Time between the starts of two waves (at least the aggregation delay). |
 | `TimeUpdateMinProbes` | 6 | Replies needed for a wave to produce an estimate. |
 | `TimeSameClockDetection` | 1 | Exchange clock identities and report an exact 0 offset for peers sharing the clock. |
-| `TimeDriftWindow` | 0 (off) | Seconds of offset measurements to fit a drift line to; `time_correction()` then extrapolates it to the time of the call. 60 is a good value. |
+| `TimeDriftWindow` | 60 s | Seconds of offset measurements to fit a drift line to; `time_correction()` and `proc_clocksync` extrapolate it to the query/sample time. `0` turns it off. |
 | `TimeSameClockFallbackRounds` | 3 | Waves in a row an older (tokenless) outlet on this machine must be consistent with offset 0 before the offset is reported as 0. `0` turns this off. |
 | `SmoothingHalftime` | 90 s | Default half-life of the dejitter filter's sample weights. |
 | `SmoothingBreakThresholdSeconds` | 0 (off) | Error, in seconds, beyond which the dejitter filter restarts. |
