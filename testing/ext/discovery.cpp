@@ -33,6 +33,21 @@ TEST_CASE("Invalid queries are caught before sending the query", "[resolver][str
 	REQUIRE_THROWS(lsl::resolve_stream("invalid'query", 0, 0.1));
 }
 
+TEST_CASE("resolve by property values containing quotes", "[resolver][basic]") {
+	// XPath 1.0 literals can't escape quotes, so they have to be quoted differently (#325)
+	for (const std::string name : {"Bob's EEG", "Bob's \"EEG\""}) {
+		INFO(name);
+		lsl::stream_outlet outlet(lsl::stream_info(name, "Quote's", 1, 100, lsl::cf_float32, "src'1"));
+		lsl::continuous_resolver resolver("name", name, 50.);
+		auto found = lsl::resolve_stream("name", name, 1, 2.0);
+		REQUIRE(found.size() == 1);
+		CHECK(found[0].name() == name);
+		CHECK(lsl::resolve_stream("source_id", "src'1", 1, 2.0).size() == 1);
+		std::this_thread::sleep_for(std::chrono::milliseconds(1600));
+		CHECK(resolver.results().size() == 1);
+	}
+}
+
 TEST_CASE("fullinfo", "[inlet][fullinfo][basic]") {
 	lsl::stream_info info("fullinfo", "unittest", 1, 1, lsl::cf_int8, "fullinfo1234");
 	const std::string extinfo("contents\nwith\n\tnewlines");

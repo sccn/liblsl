@@ -174,12 +174,14 @@ instances are intended, give each a different source_id, or none (which disables
 
 ### 3. The inlet never recovers; the log shows "Invalid query"
 
-**Cause.** `try_recover` puts name, type and source_id between single quotes without escaping.
-A value that contains `'` produces an invalid query. The resolver rejects it, `try_recover` logs
-*"A recovery attempt encountered an unexpected error"*, and the data thread retries every
-500 ms without success.
+**Cause.** Before the fix (see the table below), `try_recover` and resolve-by-property put
+name, type and source_id between single quotes without escaping. A value that contains `'`
+produced an invalid query. The resolver rejected it, `try_recover` logged *"A recovery attempt
+encountered an unexpected error"*, and the data thread retried every 500 ms without success.
 
-**What to do.** Do not use `'` in stream names, types or source_ids.
+**What to do.** Update the inlet side. The query is built by the inlet and only evaluated by the
+outlet, so outlets on older versions answer the fixed queries. With an older inlet, do not use
+`'` in stream names, types or source_ids.
 
 ### 4. After a network interruption the inlet stays silent, but the stream is still listed
 
@@ -267,6 +269,7 @@ contains the fix.
 | `close_stream()` could block while the inlet was recovering, and reopening a closed inlet was unsafe | #299: close interrupts the recovery wait, the back-off and pending `open_stream()` calls | 1.18 (beta 3) |
 | Destroying an outlet leaked its IO context, buffers and sample factory (#312) | #313 | 1.18 (beta 6) |
 | Destroying an outlet with connected inlets could leave transfer threads running past its IO threads | #316 | 1.18 (beta 6) |
+| A name, type or source_id containing `'` made resolve-by-property and recovery fail with "Invalid query" (failure mode 3, #325) | Values are quoted as XPath literals that can hold any character (`xpath_literal()` in `src/util/strfuns.cpp`) | not released yet |
 
 Failure mode 6 above is what remains of the #282 problem: it no longer happens while every outlet
 has a port inside the range.

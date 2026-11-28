@@ -35,6 +35,9 @@ inline std::string trim(const std::string &input) {
 	return {begin, end};
 }
 
+/// quote a string as an XPath 1.0 literal, e.g. for property values in resolve queries
+std::string xpath_literal(const std::string &value);
+
 /// split a separated string like "this,is a,list" into its parts
 std::vector<std::string> splitandtrim(
 	const std::string &input, char separator = ',', bool keepempty = false);

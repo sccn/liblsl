@@ -54,3 +54,16 @@ bool lsl::split_headerline(char *buf, std::size_t bufsize, std::string &type, st
 
 	return true;
 }
+
+std::string lsl::xpath_literal(const std::string &value) {
+	if (value.find('\'') == std::string::npos) return "'" + value + "'";
+	if (value.find('"') == std::string::npos) return '"' + value + '"';
+	// XPath 1.0 has no escape sequences, so splice the single quotes in with concat()
+	std::string result("concat('");
+	for (char c : value)
+		if (c == '\'')
+			result += "', \"'\", '";
+		else
+			result += c;
+	return result += "')";
+}
