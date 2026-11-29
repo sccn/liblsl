@@ -5,9 +5,12 @@
 #include "socket_utils.h"
 #include <asio/ip/udp.hpp>
 #include <cstdint>
+#include <deque>
 #include <exception>
 #include <memory>
 #include <string>
+#include <utility>
+#include <vector>
 
 using asio::ip::udp;
 using err_t = const asio::error_code &;
@@ -66,10 +69,27 @@ private:
 	void handle_receive_outcome(err_t err, std::size_t len);
 
 	/// Parse and process a LSL::shortinfo request
-	void process_shortinfo_request(std::istream& request_stream);
+	void process_shortinfo_request(std::istream &request_stream);
 
-	/// Parse and process a LSL::timedata request
-	void process_timedata_request(std::istream& request_stream, double t1);
+	/// Parse and process a LSL::timedata request directly from the raw packet buffer
+	void process_timedata_request(const char *body, const char *end, const rx_timestamps &rx);
+
+	/// Drain any completed Linux SO_TIMESTAMPING TX timestamps and update peer reply records
+	void drain_outlet_tx_timestamps();
+
+	/// Running median of (t2_tx - t2_before) for pre-send estimation
+	double median_tx_lag() const;
+
+	struct peer_reply_state {
+		udp::endpoint endpoint;
+		int wave_id{0};
+		double t0{0.0};
+		double t2_before{0.0};
+		double t2_tx{0.0};
+		uint32_t tx_ts_id{0};
+		bool has_tx_ts_id{false};
+		bool tx_resolved{false};
+	};
 
 	/// stream_info reference
 	stream_info_impl_p info_;
@@ -80,6 +100,18 @@ private:
 	/// a buffer of data (we're receiving on it)
 	char buffer_[65536]{0};
 	bool time_services_enabled_;
+	/// kernel timestamp capabilities on unicast time-service socket
+	socket_timestamp_caps ts_caps_{};
+	/// timestamps of the packet currently being handled
+	rx_timestamps rx_ts_{};
+	/// counter for Linux SOF_TIMESTAMPING_OPT_ID matching
+	uint32_t tx_ts_counter_{0};
+	/// last reply sent to each recent peer (for piggybacking exact post-send t2_tx)
+	std::deque<peer_reply_state> peer_replies_;
+	/// recent (t2_tx - t2_before) lags for pre-send t2 estimation on the last probe of a wave
+	std::deque<double> tx_lag_history_;
+	/// scratch buffer for draining Linux MSG_ERRQUEUE TX timestamps
+	std::vector<std::pair<uint32_t, double>> drained_tx_;
 	/// the endpoint that we're currently talking to)
 	udp::endpoint remote_endpoint_;
 	/// pre-computed server response

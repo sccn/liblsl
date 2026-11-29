@@ -104,3 +104,41 @@ TEST_CASE("rls_smoothing_break", "[basic]") {
 			CHECK(max_err_after > 1.5); // today's behaviour: the break is smoothed over
 	}
 }
+
+TEST_CASE("postprocessing refreshes promptly on low-rate streams", "[basic][timesync]") {
+	double time_offset = 10.0;
+	int queries = 0;
+	lsl::time_postprocessor pp(
+		[&]() {
+			++queries;
+			return time_offset;
+		},
+		[]() { return 1.0; }, // 1 Hz stream: previously starved for 50 samples (50 seconds!)
+		[]() { return false; });
+	pp.set_options(proc_clocksync);
+
+	CHECK(pp.process_timestamp(100.0) == Catch::Approx(110.0));
+	CHECK(queries == 1);
+
+	time_offset = 25.0;
+	std::this_thread::sleep_for(std::chrono::milliseconds(550));
+	CHECK(pp.process_timestamp(101.0) == Catch::Approx(126.0));
+	CHECK(queries == 2);
+}
+
+TEST_CASE("postprocessing extrapolates drift at sample timestamp", "[basic][timesync]") {
+	// Drift model: offset = 10.0 + 100 ppm * (t_local - 1000.0) over a 60 s window
+	lsl::drift_estimator::linear_model model{10.0, 100e-6, 1000.0, 60.0, 15.0, true};
+	lsl::time_postprocessor pp(
+		[]() { return 10.0; }, []() { return 100.0; }, []() { return false; },
+		[&]() { return model; });
+	pp.set_options(proc_clocksync);
+
+	// Samples spanning 30 s back (inside window) to 2 s forward
+	for (double dt : {-30.0, -2.0, 0.0, 1.0, 2.0}) {
+		const double true_local = 1000.0 + dt;
+		const double true_offset = 10.0 + 100e-6 * dt;
+		const double remote_t = true_local - true_offset;
+		CHECK(pp.process_timestamp(remote_t) == Catch::Approx(true_local).margin(1e-7));
+	}
+}

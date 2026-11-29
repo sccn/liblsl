@@ -3,11 +3,14 @@
 #include "socket_utils.h"
 #include "stream_info_impl.h"
 #include "util/strfuns.hpp"
+#include <algorithm>
 #include <asio/io_context.hpp>
 #include <asio/ip/address.hpp>
 #include <asio/ip/address_v4.hpp>
 #include <asio/ip/multicast.hpp>
 #include <asio/ip/udp.hpp>
+#include <cstdio>
+#include <cstring>
 #include <exception>
 #include <loguru.hpp>
 #include <sstream>
@@ -25,6 +28,7 @@ udp_server::udp_server(stream_info_impl_p info, asio::io_context &io, udp protoc
 
 	// bind to a free port
 	uint16_t port = bind_port_in_range(*socket_, protocol);
+	ts_caps_ = enable_socket_timestamps(*socket_);
 
 	// assign the service port field
 	if (protocol == udp::v4())
@@ -114,9 +118,18 @@ void udp_server::end_serving() {
 
 void udp_server::request_next_packet() {
 	DLOG_F(5, "udp_server::request_next_packet");
-	socket_->async_receive_from(asio::buffer(buffer_), remote_endpoint_,
-		[shared_this = shared_from_this()](
-			err_t err, std::size_t len) { shared_this->handle_receive_outcome(err, len); });
+	if (time_services_enabled_ && ts_caps_.rx_kernel)
+		async_receive_with_rx_timestamp(*socket_, buffer_, sizeof(buffer_), remote_endpoint_,
+			rx_ts_, [shared_this = shared_from_this()](err_t err, std::size_t len) {
+				shared_this->handle_receive_outcome(err, len);
+			});
+	else
+		socket_->async_receive_from(asio::buffer(buffer_), remote_endpoint_,
+			[shared_this = shared_from_this()](err_t err, std::size_t len) {
+				shared_this->rx_ts_ = rx_timestamps{};
+				if (!err) shared_this->rx_ts_.user = lsl_clock();
+				shared_this->handle_receive_outcome(err, len);
+			});
 }
 
 void udp_server::process_shortinfo_request(std::istream& request_stream)
@@ -149,25 +162,152 @@ void udp_server::process_shortinfo_request(std::istream& request_stream)
 	}
 }
 
-void udp_server::process_timedata_request(std::istream &request_stream, double t1) {
-	int wave_id;
-	request_stream >> wave_id;
-	double t0;
-	request_stream >> t0;
-	// send it off (including the time of packet submission and a shared ptr to the
-	// message content owned by the handler)
-	std::ostringstream reply;
-	reply.precision(16);
-	reply << ' ' << wave_id << ' ' << t0 << ' ' << t1 << ' ' << lsl_clock();
-	// optional trailing token, ignored by older inlets
-	if (api_config::get_instance()->time_same_clock_detection() && !lsl_clock_id().empty())
-		reply << ' ' << lsl_clock_id();
-	string_p replymsg(std::make_shared<std::string>(reply.str()));
-	socket_->async_send_to(asio::buffer(*replymsg), remote_endpoint_,
-		[shared_this = shared_from_this(), replymsg](err_t err_, std::size_t /*unused*/) {
-			if (err_ != asio::error::operation_aborted && err_ != asio::error::shut_down)
-				shared_this->request_next_packet();
-		});
+void udp_server::drain_outlet_tx_timestamps() {
+	if (!ts_caps_.tx_kernel) return;
+	drained_tx_.clear();
+	drain_tx_timestamps(*socket_, drained_tx_);
+	for (const auto &entry : drained_tx_) {
+		for (auto &pr : peer_replies_) {
+			if (pr.has_tx_ts_id && !pr.tx_resolved && pr.tx_ts_id == entry.first) {
+				const double lag = entry.second - pr.t2_before;
+				// Reject out-of-range TX stamps (e.g. if OPT_ID ever drifted after a send error).
+				if (lag >= 0.0 && lag < 0.01) {
+					pr.t2_tx = entry.second;
+					pr.tx_resolved = true;
+					tx_lag_history_.push_back(lag);
+					if (tx_lag_history_.size() > 64) tx_lag_history_.pop_front();
+				}
+				break;
+			}
+		}
+	}
+}
+
+double udp_server::median_tx_lag() const {
+	if (tx_lag_history_.empty()) return 0.0;
+	std::vector<double> tmp(tx_lag_history_.begin(), tx_lag_history_.end());
+	const auto mid = tmp.begin() + static_cast<std::ptrdiff_t>(tmp.size() / 2);
+	std::nth_element(tmp.begin(), mid, tmp.end());
+	if (tmp.size() % 2) return *mid;
+	return (*mid + *std::max_element(tmp.begin(), mid)) / 2.0;
+}
+
+void udp_server::process_timedata_request(
+	const char *body, const char *end, const rx_timestamps &rx) {
+	int wave_id = 0;
+	double t0 = 0.0;
+	const char *p = body;
+	if (!parse_c_int(p, end, wave_id) || !parse_c_double(p, end, t0)) return;
+
+	// Resolve any pending kernel TX timestamps from earlier replies before piggybacking.
+	drain_outlet_tx_timestamps();
+
+	const peer_reply_state *prev = nullptr;
+	for (const auto &pr : peer_replies_) {
+		if (pr.endpoint == remote_endpoint_) {
+			prev = &pr;
+			break;
+		}
+	}
+
+	char reply[384];
+	std::size_t pos = 0;
+	auto append_char = [&](char c) {
+		if (pos + 1 < sizeof(reply)) reply[pos++] = c;
+	};
+	auto append_str = [&](const char *s, std::size_t n) {
+		if (pos + n < sizeof(reply)) {
+			std::memcpy(reply + pos, s, n);
+			pos += n;
+		}
+	};
+	auto append_int = [&](int v) {
+		if (pos + 1 < sizeof(reply)) {
+			int n = std::snprintf(reply + pos, sizeof(reply) - pos, "%d", v);
+			if (n > 0) pos += std::min(static_cast<std::size_t>(n), sizeof(reply) - pos - 1);
+		}
+	};
+	auto append_dbl = [&](double v) {
+		if (pos + 1 < sizeof(reply)) {
+			int n = format_c_double(reply + pos, sizeof(reply) - pos, v);
+			if (n > 0) pos += static_cast<std::size_t>(n);
+		}
+	};
+
+	// Standard 4-field prefix (user-space t1 & t2_before for full backwards compatibility).
+	append_char(' ');
+	append_int(wave_id);
+	append_char(' ');
+	append_dbl(t0);
+	append_char(' ');
+	append_dbl(rx.user);
+	append_char(' ');
+
+	const double tx_lag = median_tx_lag();
+	const double t2_before = lsl_clock();
+	append_dbl(t2_before);
+
+	// Optional clock identity token, ignored by older inlets.
+	if (api_config::get_instance()->time_same_clock_detection() && !lsl_clock_id().empty()) {
+		append_char(' ');
+		const auto &cid = lsl_clock_id();
+		append_str(cid.data(), cid.size());
+	}
+
+	// Optional trailing tx= extension for newer inlets:
+	//   tx=<t1_rx>,<t2_est>[,<prev_wave>,<prev_t0>,<prev_t2_tx>]
+	// Older inlets stop parsing after t2 (or clock_id) and ignore this token.
+	append_str(" tx=", 4);
+	append_dbl(rx.best());
+	append_char(',');
+	append_dbl(t2_before + tx_lag);
+	if (prev && prev->tx_resolved) {
+		append_char(',');
+		append_int(prev->wave_id);
+		append_char(',');
+		append_dbl(prev->t0);
+		append_char(',');
+		append_dbl(prev->t2_tx);
+	}
+
+	tx_timestamps tx{};
+	asio::error_code send_ec;
+	send_with_tx_timestamp(*socket_, reply, pos, remote_endpoint_, ts_caps_.tx_kernel,
+		tx_ts_counter_, tx, send_ec);
+	if (send_ec) return;
+
+	peer_reply_state state{};
+	state.endpoint = remote_endpoint_;
+	state.wave_id = wave_id;
+	state.t0 = t0;
+	state.t2_before = t2_before;
+	state.t2_tx = tx.midpoint();
+	state.tx_ts_id = tx.ts_id;
+	state.has_tx_ts_id = tx.has_ts_id;
+	state.tx_resolved = !tx.has_ts_id;
+
+	bool updated = false;
+	for (auto &pr : peer_replies_) {
+		if (pr.endpoint == remote_endpoint_) {
+			pr = state;
+			updated = true;
+			break;
+		}
+	}
+	if (!updated) {
+		if (peer_replies_.size() >= 64) peer_replies_.pop_front();
+		peer_replies_.push_back(state);
+	}
+
+	if (!tx.has_ts_id) {
+		const double lag = state.t2_tx - t2_before;
+		if (lag >= 0.0 && lag < 0.01) {
+			tx_lag_history_.push_back(lag);
+			if (tx_lag_history_.size() > 64) tx_lag_history_.pop_front();
+		}
+	} else {
+		drain_outlet_tx_timestamps();
+	}
 }
 
 void udp_server::handle_receive_outcome(err_t err, std::size_t len) {
@@ -180,22 +320,30 @@ void udp_server::handle_receive_outcome(err_t err, std::size_t len) {
 		return;
 	}
 	try {
-		// remember the time of packet reception for possible later use
-		double t1 = time_services_enabled_ ? lsl_clock() : 0.0;
+		const char *const end = buffer_ + len;
+		// Fast path for LSL:timedata: avoid std::string / std::istringstream allocations.
+		if (time_services_enabled_) {
+			const char *nl = static_cast<const char *>(std::memchr(buffer_, '\n', len));
+			const char *line_end = nl ? nl : end;
+			const char *m_begin = buffer_;
+			const char *m_end = line_end;
+			trim(m_begin, m_end);
+			if (static_cast<std::size_t>(m_end - m_begin) == 12 &&
+				std::memcmp(m_begin, "LSL:timedata", 12) == 0) {
+				if (nl) process_timedata_request(nl + 1, end, rx_ts_);
+				request_next_packet();
+				return;
+			}
+		}
 
 		// wrap received packet into a request stream and parse the method from it
-		std::istringstream request_stream(std::string(buffer_, buffer_ + len));
+		std::istringstream request_stream(std::string(buffer_, len));
 		std::string method;
 		getline(request_stream, method);
 		method = trim(method);
 		if (method == "LSL:shortinfo") {
 			// shortinfo request: parse content query string
 			process_shortinfo_request(request_stream);
-			return;
-		}
-		if (time_services_enabled_ && method == "LSL:timedata") {
-			// timedata request: parse time of original transmission
-			process_timedata_request(request_stream, t1);
 			return;
 		}
 		DLOG_F(INFO, "%p Unknown method '%s' received by udp-server", (void *)this, method.c_str());

@@ -119,9 +119,9 @@ extern LIBLSL_C_API double lsl_time_correction(lsl_inlet in, double timeout, int
  * time_correction.
  * @param uncertainty The maximum uncertainty of the given time correction.
  *
- * With `[tuning] TimeDriftWindow` > 0 in the config file the returned correction is a robust line
- * fit over the recent measurements, evaluated at the time of the call, while remote_time and
- * uncertainty still describe the most recent measurement.
+ * With `[tuning] TimeDriftWindow` > 0 (default 60 s) the returned correction is a robust line fit
+ * over the recent measurements, evaluated at the time of the call; `remote_time` is aligned to the
+ * same instant while `uncertainty` still describes the most recent measurement.
  */
 extern LIBLSL_C_API double lsl_time_correction_ex(lsl_inlet in, double *remote_time, double *uncertainty, double timeout, int32_t *ec);
 

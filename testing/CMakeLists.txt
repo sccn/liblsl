@@ -94,6 +94,7 @@ set(LSL_TEST_INTERNAL_SRCS
 		int/serialization_v100.cpp
 		int/sync_endian.cpp
 		int/tcpserver.cpp
+		int/time_stamping.cpp
 		int/sendbuffer.cpp
 )
 if(NOT MINGW)
