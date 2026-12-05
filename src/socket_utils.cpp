@@ -40,8 +40,10 @@ uint16_t bind_port_in_range_(Socket &sock, Protocol protocol) {
 		if (!ec) {
 			const auto port = sock.local_endpoint().port();
 			LOG_F(WARNING,
-				"Could not bind within the configured PortRange. Using OS-assigned port %u; "
-				"unicast discovery via KnownPeers may not reach this port.",
+				"Could not bind within PortRange %u starting at BasePort %u. "
+				"Using OS-assigned port %u; KnownPeers and machine-local unicast discovery "
+				"only probe the configured range.",
+				static_cast<unsigned>(cfg->port_range()), static_cast<unsigned>(cfg->base_port()),
 				static_cast<unsigned>(port));
 			return port;
 		}
