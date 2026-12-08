@@ -37,8 +37,16 @@ uint16_t bind_port_in_range_(Socket &sock, Protocol protocol) {
 	if (cfg->allow_random_ports()) {
 		// bind to port 0, i.e. let the operating system select a free port
 		sock.bind(typename Protocol::endpoint(protocol, 0), ec);
-		// query and return the port the socket was bound to
-		if (!ec) return sock.local_endpoint().port();
+		if (!ec) {
+			const auto port = sock.local_endpoint().port();
+			LOG_F(WARNING,
+				"Could not bind within PortRange %u starting at BasePort %u. "
+				"Using OS-assigned port %u; KnownPeers and machine-local unicast discovery "
+				"only probe the configured range.",
+				static_cast<unsigned>(cfg->port_range()), static_cast<unsigned>(cfg->base_port()),
+				static_cast<unsigned>(port));
+			return port;
+		}
 	}
 	throw std::runtime_error(
 		"All local ports were found occupied. You may have more open outlets on this machine "
