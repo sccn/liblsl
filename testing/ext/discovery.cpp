@@ -68,7 +68,8 @@ TEST_CASE("downed outlet deadlock", "[inlet][streaminfo]")
 	// does not get locked waiting on a response.
 	auto outlet = std::make_unique<lsl::stream_outlet>(lsl::stream_info("deadtest", "type"));
 
-	auto resolved = lsl::resolve_streams();
+	// Resolve by name: other outlets on the network would otherwise be picked up as resolved[0].
+	auto resolved = lsl::resolve_stream("name", "deadtest", 1, 5.0);
 	REQUIRE(!resolved.empty());
 	lsl::stream_inlet inlet(resolved[0]);
 

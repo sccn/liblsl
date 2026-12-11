@@ -92,7 +92,11 @@ TEST_CASE("socket kernel receive and transmit timestamps", "[timesync][basic]") 
 	CHECK(std::abs(rx.kernel - tx.midpoint()) < 0.02);
 
 #ifdef __linux__
-	REQUIRE(tx_caps.tx_kernel);
+	// SOF_TIMESTAMPING_OPT_ID/OPT_TSONLY need Linux >= 4.0; older kernels fall back to RX-only.
+	if (!tx_caps.tx_kernel) {
+		WARN("Kernel TX timestamps unavailable (Linux < 4.0?); RX-only fallback in use");
+		return;
+	}
 	REQUIRE(tx.has_ts_id);
 	std::vector<std::pair<uint32_t, double>> drained;
 	lsl::drain_tx_timestamps(tx_sock, drained);
