@@ -21,6 +21,19 @@
 #include <linux/net_tstamp.h>
 #include <netinet/in.h>
 #include <sys/socket.h>
+#include <linux/version.h>
+// Older kernel headers (e.g. Ubuntu 14.04's 3.13) lack these; the values are kernel ABI. The flags
+// are enumerators, not macros, so test the header version. A kernel older than 4.0 rejects them in
+// setsockopt() and enable_socket_timestamps() falls back to SO_TIMESTAMPNS.
+#if LINUX_VERSION_CODE < KERNEL_VERSION(3, 17, 0)
+#define SOF_TIMESTAMPING_OPT_ID (1 << 7)
+struct scm_timestamping {
+	struct timespec ts[3];
+};
+#endif
+#if LINUX_VERSION_CODE < KERNEL_VERSION(4, 0, 0)
+#define SOF_TIMESTAMPING_OPT_TSONLY (1 << 11)
+#endif
 #elif defined(_WIN32)
 #include <locale.h>
 #endif

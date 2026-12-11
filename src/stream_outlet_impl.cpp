@@ -149,7 +149,7 @@ stream_outlet_impl::~stream_outlet_impl() {
 				io_ctx_service_->stop();
 				for (std::size_t k = 0; k < io_threads_.size(); k++) {
 					if (!io_threads_[k]->joinable()) {
-						LOG_F(ERROR, "%s's io thread #%lu still running", name, k);
+						LOG_F(ERROR, "%s's io thread #%zu still running", name, k);
 					}
 				}
 				break;

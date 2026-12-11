@@ -1,0 +1,110 @@
+name: Linux armhf (legacy glibc)
+
+# 32-bit ARM hard-float build that runs on old distributions (glibc >= 2.17, e.g. Ubuntu 14.04
+# on i.MX6 boards). See scripts/armhf_legacy_toolchain.sh.
+
+on:
+  push:
+    branches:
+      - main
+      - dev
+    paths:
+      - '**'
+      - '!docs/**'
+      - '!.github/**'
+      - '.github/workflows/armhf_legacy.yml'
+  pull_request:
+  release:
+    types: ['published']
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.head_ref || github.run_id }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: armhf glibc 2.19
+    runs-on: ubuntu-latest
+    # 22.04's cross libstdc++ predates 64-bit time_t on armhf and glibc 2.36+ symbols
+    container: ubuntu:22.04
+    steps:
+    - name: Install dependencies
+      run: |
+        apt-get update
+        DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+          g++-arm-linux-gnueabihf ca-certificates curl git python3-pip qemu-user-static file
+        pip3 install cmake ninja  # liblsl needs CMake >= 3.23
+
+    - uses: actions/checkout@v7
+      with:
+        fetch-depth: 0
+
+    - name: Set up toolchain
+      run: scripts/armhf_legacy_toolchain.sh "$RUNNER_TEMP/xarmhf"
+
+    - name: Configure CMake
+      run: |
+        git config --global --add safe.directory "$GITHUB_WORKSPACE"
+        cmake -S . -B build -G Ninja \
+          -DCMAKE_TOOLCHAIN_FILE="$RUNNER_TEMP/xarmhf/toolchain.cmake" \
+          -DCMAKE_BUILD_TYPE=Release \
+          -DCMAKE_INSTALL_PREFIX=${PWD}/install \
+          -DLSL_UNITTESTS=ON \
+          -Dlslgitrevision=${{ github.sha }} \
+          -Dlslgitbranch=${{ github.ref }}
+
+    - name: make
+      run: cmake --build build --target install -j
+
+    - name: Check runtime requirements
+      run: |
+        lib=$(readlink -f install/lib/liblsl.so)
+        file "$lib"
+        arm-linux-gnueabihf-readelf -d "$lib" | grep NEEDED
+        if arm-linux-gnueabihf-readelf -d "$lib" | grep -qE 'libstdc\+\+|libgcc_s'; then
+          echo "::error::liblsl.so must not depend on the C++ runtime"; exit 1
+        fi
+        # only the C API may be exported, or the static libstdc++ mixes with the host's
+        others=$(arm-linux-gnueabihf-nm -D --defined-only "$lib" | awk '$2 ~ /[TWDBVR]/ && $3 !~ /^lsl_/ {print $3}')
+        if [ -n "$others" ]; then
+          echo "::error::liblsl.so exports non-lsl_ symbols:"; echo "$others" | head -20; exit 1
+        fi
+        newest=$(arm-linux-gnueabihf-objdump -T "$lib" | grep -oE 'GLIBC_[0-9.]+' | sort -Vu | tail -1)
+        echo "newest glibc symbol version: $newest"
+        if [ "$(printf '%s\nGLIBC_2.19\n' "$newest" | sort -V | tail -1)" != GLIBC_2.19 ]; then
+          echo "::error::liblsl.so needs $newest, newer than glibc 2.19"; exit 1
+        fi
+
+    - name: Smoke test under QEMU with the glibc 2.19 sysroot
+      run: |
+        qemu-arm-static -L "$RUNNER_TEMP/xarmhf/sysroot" -E LD_LIBRARY_PATH=install/lib install/bin/lslver
+
+    - name: upload install dir
+      uses: actions/upload-artifact@v7
+      with:
+        name: linux-armhf-glibc2.19
+        path: install
+
+  release:
+    name: Upload armhf release asset
+    needs: build
+    if: github.event_name == 'release'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+    - uses: actions/download-artifact@v8
+      with:
+        name: linux-armhf-glibc2.19
+        path: install
+    - name: Zip install tree
+      run: |
+        version="${GITHUB_REF_NAME#v}"
+        (cd install && zip -qr "../liblsl-${version}-Linux-armhf-glibc2.19.zip" .)
+    - uses: softprops/action-gh-release@v3
+      with:
+        files: liblsl-*-Linux-armhf-glibc2.19.zip
