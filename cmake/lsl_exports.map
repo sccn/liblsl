@@ -1,0 +1,1 @@
+{ global: lsl_*; local: *; };

@@ -16,9 +16,10 @@
 #  3. Tells the copied libstdc++ headers that glibc 2.19 lacks the pthread *_clock* functions and
 #     declares the pre-C++11 isinf/isnan.
 #  4. libcompat.a: the two glibc symbols the static libstdc++ needs that glibc 2.19 doesn't have.
-#  5. toolchain.cmake, linking libstdc++/libgcc statically and exporting only the lsl_* C API, so
-#     the private libstdc++ never mixes with a host process's own (e.g. GCC 7's on Ubuntu 14.04,
-#     whose std::random_device has a different layout): the result needs only glibc >= 2.17.
+#  5. toolchain.cmake, linking libstdc++/libgcc statically. liblsl's CMake exports only the lsl_*
+#     C API (cmake/lsl_exports.map), so the private libstdc++ never mixes with a host process's own
+#     (e.g. GCC 7's on Ubuntu 14.04, whose std::random_device has a different layout): the result
+#     needs only glibc >= 2.17.
 set -euo pipefail
 
 OUT=$(realpath -m "${1:?usage: $0 OUT}")
@@ -82,7 +83,6 @@ $CC -O2 -fPIC -c "$OUT/compat.c" -o "$OUT/compat.o"
 
 # 5. CMake toolchain file
 FLAGS="-march=armv7-a -mfpu=vfpv3-d16 -mfloat-abi=hard -mthumb"
-printf '{ global: lsl_*; local: *; };\n' >"$OUT/exports.map"
 LINK="-static-libstdc++ -static-libgcc -Wl,--no-undefined"
 # at the end of the link line, after the objects that need them
 LIBS="$OUT/libcompat.a -ldl"
@@ -98,7 +98,7 @@ set(CMAKE_FIND_ROOT_PATH_MODE_INCLUDE ONLY)
 set(CMAKE_FIND_ROOT_PATH_MODE_PACKAGE ONLY)
 set(CMAKE_C_FLAGS_INIT "$FLAGS")
 set(CMAKE_CXX_FLAGS_INIT "$FLAGS")
-set(CMAKE_SHARED_LINKER_FLAGS_INIT "$LINK -Wl,--version-script=$OUT/exports.map")
+set(CMAKE_SHARED_LINKER_FLAGS_INIT "$LINK")
 set(CMAKE_EXE_LINKER_FLAGS_INIT "$LINK")
 set(CMAKE_C_STANDARD_LIBRARIES_INIT "$LIBS")
 set(CMAKE_CXX_STANDARD_LIBRARIES_INIT "$LIBS")

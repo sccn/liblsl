@@ -101,6 +101,12 @@ jobs:
     - name: make
       run: cmake --build build --target install --config Release -j
 
+    - name: Check exported symbols
+      if: ${{ !matrix.config.static }}
+      run: |
+           scripts/check_exports.sh "$ANDROID_NDK_LATEST_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-nm" \
+                install/lib/liblsl.so
+
     # An app's CMakeLists.txt pulling liblsl in with FetchContent, as in an Android Studio project
     - name: Build a FetchContent consumer
       run: |
