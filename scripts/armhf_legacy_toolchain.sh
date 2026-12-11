@@ -16,7 +16,9 @@
 #  3. Tells the copied libstdc++ headers that glibc 2.19 lacks the pthread *_clock* functions and
 #     declares the pre-C++11 isinf/isnan.
 #  4. libcompat.a: the two glibc symbols the static libstdc++ needs that glibc 2.19 doesn't have.
-#  5. toolchain.cmake, linking libstdc++/libgcc statically: the result needs only glibc >= 2.17.
+#  5. toolchain.cmake, linking libstdc++/libgcc statically and exporting only the lsl_* C API, so
+#     the private libstdc++ never mixes with a host process's own (e.g. GCC 7's on Ubuntu 14.04,
+#     whose std::random_device has a different layout): the result needs only glibc >= 2.17.
 set -euo pipefail
 
 OUT=$(realpath -m "${1:?usage: $0 OUT}")
@@ -64,25 +66,15 @@ CC="$G/bin/$T-gcc --sysroot=$S -march=armv7-a -mfpu=vfpv3-d16 -mfloat-abi=hard -
 # 4. compat shims, hidden so they never interpose on the host's own definitions
 cat >"$OUT/compat.c" <<'EOF'
 #include <errno.h>
-#include <fcntl.h>
 #include <stddef.h>
-#include <unistd.h>
 #define HIDDEN __attribute__((visibility("hidden")))
 /* glibc 2.32; 0 makes libstdc++ always use atomic reference counts */
 HIDDEN char __libc_single_threaded = 0;
-/* glibc 2.25; used by std::random_device */
+/* glibc 2.25; reported missing so std::random_device reads /dev/urandom, as it would on glibc 2.19 */
 HIDDEN int getentropy(void *buf, size_t len) {
-	if (len > 256) { errno = EIO; return -1; }
-	int fd = open("/dev/urandom", O_RDONLY | O_CLOEXEC);
-	if (fd < 0) return -1;
-	size_t got = 0;
-	while (got < len) {
-		ssize_t n = read(fd, (char *)buf + got, len - got);
-		if (n <= 0) { if (n < 0 && errno == EINTR) continue; close(fd); errno = EIO; return -1; }
-		got += (size_t)n;
-	}
-	close(fd);
-	return 0;
+	(void)buf; (void)len;
+	errno = ENOSYS;
+	return -1;
 }
 EOF
 $CC -O2 -fPIC -c "$OUT/compat.c" -o "$OUT/compat.o"
@@ -90,6 +82,7 @@ $CC -O2 -fPIC -c "$OUT/compat.c" -o "$OUT/compat.o"
 
 # 5. CMake toolchain file
 FLAGS="-march=armv7-a -mfpu=vfpv3-d16 -mfloat-abi=hard -mthumb"
+printf '{ global: lsl_*; local: *; };\n' >"$OUT/exports.map"
 LINK="-static-libstdc++ -static-libgcc -Wl,--no-undefined"
 # at the end of the link line, after the objects that need them
 LIBS="$OUT/libcompat.a -ldl"
@@ -105,7 +98,7 @@ set(CMAKE_FIND_ROOT_PATH_MODE_INCLUDE ONLY)
 set(CMAKE_FIND_ROOT_PATH_MODE_PACKAGE ONLY)
 set(CMAKE_C_FLAGS_INIT "$FLAGS")
 set(CMAKE_CXX_FLAGS_INIT "$FLAGS")
-set(CMAKE_SHARED_LINKER_FLAGS_INIT "$LINK")
+set(CMAKE_SHARED_LINKER_FLAGS_INIT "$LINK -Wl,--version-script=$OUT/exports.map")
 set(CMAKE_EXE_LINKER_FLAGS_INIT "$LINK")
 set(CMAKE_C_STANDARD_LIBRARIES_INIT "$LIBS")
 set(CMAKE_CXX_STANDARD_LIBRARIES_INIT "$LIBS")
