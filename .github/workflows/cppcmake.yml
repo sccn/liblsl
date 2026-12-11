@@ -53,6 +53,9 @@ jobs:
     name: ${{ matrix.config.name }}
     runs-on: ${{ matrix.config.os }}
     timeout-minutes: 30
+    env:
+      # ccache 4 defaults to ~/.cache/ccache (~/Library/Caches/ccache on macOS); pin it to the cached path
+      CCACHE_DIR: ${{ github.workspace }}/.ccache
     strategy:
       fail-fast: false
       matrix:
@@ -105,26 +108,37 @@ jobs:
         fi
 
     # Cache dependencies for Linux
-    - name: Cache APT packages
-      if: runner.os == 'Linux'
-      uses: actions/cache@v6
-      with:
-        path: /var/cache/apt/archives
-        key: ${{ runner.os }}-apt-${{ matrix.config.name }}-${{ hashFiles('.github/workflows/cppcmake.yml') }}
-        restore-keys: |
-          ${{ runner.os }}-apt-${{ matrix.config.name }}-
-          ${{ runner.os }}-apt-
-
-    # Cache build artifacts with ccache
     - name: Cache ccache
-      if: runner.os == 'Linux' || runner.os == 'macOS'
+      if: runner.os == 'Linux' || (runner.os == 'macOS' && runner.arch == 'ARM64')
       uses: actions/cache@v6
       with:
-        path: ~/.ccache
-        key: ${{ runner.os }}-ccache-${{ matrix.config.name }}-${{ github.sha }}
-        restore-keys: |
-          ${{ runner.os }}-ccache-${{ matrix.config.name }}-
-          ${{ runner.os }}-ccache-
+        path: .ccache
+        key: ccache-${{ matrix.config.name }}-${{ github.sha }}
+        restore-keys: ccache-${{ matrix.config.name }}-
+
+    # Catch2 publishes no binaries and MSVC has no ccache: build it once per runner image.
+    # testing/CMakeLists.txt finds it through CMAKE_PREFIX_PATH instead of fetching it.
+    - name: Runner image
+      id: image
+      if: runner.os == 'Windows'
+      run: echo "version=$ImageVersion" >> "$GITHUB_OUTPUT"
+
+    - name: Cache Catch2
+      id: catch2
+      if: runner.os == 'Windows'
+      uses: actions/cache@v6
+      with:
+        path: catch2
+        key: catch2-${{ matrix.config.name }}-${{ steps.image.outputs.version }}-${{ hashFiles('testing/CMakeLists.txt') }}
+
+    - name: Build Catch2
+      if: runner.os == 'Windows' && steps.catch2.outputs.cache-hit != 'true'
+      run: |
+        tag=$(sed -nE 's/.*GIT_TAG +(v[0-9.]+).*/\1/p' testing/CMakeLists.txt)
+        git clone -q --depth 1 --branch "$tag" https://github.com/catchorg/Catch2.git "$RUNNER_TEMP/catch2-src"
+        cmake -S "$RUNNER_TEMP/catch2-src" -B "$RUNNER_TEMP/catch2-build" -DBUILD_TESTING=OFF \
+          -DCMAKE_CXX_STANDARD=17 -DCATCH_INSTALL_DOCS=OFF -DCMAKE_INSTALL_PREFIX="$PWD/catch2" ${{ matrix.config.cmake_extra }}
+        cmake --build "$RUNNER_TEMP/catch2-build" --config Release --target install -j
 
     # Homebrew has no Intel macOS bottles since September 2026: it would build ccache and LLVM from source
     - name: Install ccache
@@ -140,12 +154,11 @@ jobs:
 
     - name: Configure CMake
       run: |
-        # Set up ccache as compiler wrapper (skip for cross-compilation)
-        if [[ "${{ runner.os }}" != "Windows" && "${{ matrix.config.cross_compile }}" != "true" ]] && command -v ccache &> /dev/null; then
-          export PATH="/usr/lib/ccache:/usr/local/opt/ccache/libexec:$PATH"
-          export CC="ccache gcc"
-          export CXX="ccache g++"
+        extra=()
+        if [[ "${{ runner.os }}" != "Windows" ]] && command -v ccache &> /dev/null; then
+          extra+=(-DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache)
         fi
+        if [[ -d catch2 ]]; then extra+=("-DCMAKE_PREFIX_PATH=$PWD/catch2"); fi
 
         cmake --version
         cmake -S . -B build \
@@ -158,6 +171,7 @@ jobs:
           -Dlslgitrevision=${{ github.sha }} \
           -Dlslgitbranch=${{ github.ref }} \
           ${CMAKE_TOOLCHAIN} \
+          "${extra[@]}" \
           ${{ matrix.config.cmake_extra }} \
           ${{ github.event.inputs.cmakeextra }}
         echo "Build directory: ${PWD}"
