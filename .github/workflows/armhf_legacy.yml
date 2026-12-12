@@ -78,10 +78,7 @@ jobs:
           echo "::error::liblsl.so must not depend on the C++ runtime"; exit 1
         fi
         # only the C API may be exported, or the static libstdc++ mixes with the host's
-        others=$(arm-linux-gnueabihf-nm -D --defined-only "$lib" | awk '$2 ~ /[TWDBVR]/ && $3 !~ /^lsl_/ {print $3}')
-        if [ -n "$others" ]; then
-          echo "::error::liblsl.so exports non-lsl_ symbols:"; echo "$others" | head -20; exit 1
-        fi
+        scripts/check_exports.sh arm-linux-gnueabihf-nm "$lib"
         newest=$(arm-linux-gnueabihf-objdump -T "$lib" | grep -oE 'GLIBC_[0-9.]+' | sort -Vu | tail -1)
         echo "newest glibc symbol version: $newest"
         if [ "$(printf '%s\nGLIBC_2.19\n' "$newest" | sort -V | tail -1)" != GLIBC_2.19 ]; then

@@ -90,11 +90,13 @@ jobs:
             gcc-aarch64-linux-gnu \
             g++-aarch64-linux-gnu
           echo "CMAKE_TOOLCHAIN=-DCMAKE_TOOLCHAIN_FILE=${GITHUB_WORKSPACE}/cmake/toolchains/aarch64-linux-gnu.cmake" >> $GITHUB_ENV
+          echo "NM=aarch64-linux-gnu-nm" >> $GITHUB_ENV
         elif [[ "${{ matrix.config.arch }}" == "armv7" ]]; then
           sudo apt-get install -y --no-install-recommends \
             gcc-arm-linux-gnueabihf \
             g++-arm-linux-gnueabihf
           echo "CMAKE_TOOLCHAIN=-DCMAKE_TOOLCHAIN_FILE=${GITHUB_WORKSPACE}/cmake/toolchains/arm-linux-gnueabihf.cmake" >> $GITHUB_ENV
+          echo "NM=arm-linux-gnueabihf-nm" >> $GITHUB_ENV
         fi
 
     # Cache dependencies for Linux
@@ -176,6 +178,10 @@ jobs:
 
     - name: Install
       run: cmake --build build --config Release --target install
+
+    - name: Check exported symbols
+      if: runner.os == 'Linux'
+      run: scripts/check_exports.sh "${NM:-nm}" "$(readlink -f install/lib/liblsl.so)"
 
     - name: Test install using examples
       run: |
