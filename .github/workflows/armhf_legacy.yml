@@ -26,7 +26,16 @@ permissions:
   contents: read
 
 jobs:
+  check_skip:
+    name: Skip if already tested
+    permissions:
+      actions: read
+      contents: read
+    uses: ./.github/workflows/tested-tree.yml
+
   build:
+    needs: check_skip
+    if: needs.check_skip.outputs.should_skip != 'true'
     name: armhf glibc 2.19
     runs-on: ubuntu-latest
     # 22.04's cross libstdc++ predates 64-bit time_t on armhf and glibc 2.36+ symbols
@@ -105,3 +114,13 @@ jobs:
     - uses: softprops/action-gh-release@v3
       with:
         files: liblsl-*-Linux-armhf-glibc2.19.zip
+
+  record_pass:
+    name: Record tested tree
+    needs: build
+    if: github.event_name == 'push' || github.event_name == 'pull_request'
+    permissions:
+      contents: read
+    uses: ./.github/workflows/tested-tree.yml
+    with:
+      record: true

@@ -7,6 +7,7 @@
 #include <asio/read.hpp>
 #include <asio/use_future.hpp>
 #include <asio/write.hpp>
+#include <algorithm>
 #include <catch2/benchmark/catch_benchmark.hpp>
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/generators/catch_generators.hpp>
@@ -16,6 +17,7 @@
 #include <iostream>
 #include <mutex>
 #include <thread>
+#include <vector>
 
 // clazy:excludeall=non-pod-global-static
 
@@ -304,6 +306,18 @@ TEST_CASE("bindzero", "[network][basic]") {
 
 #ifdef CATCH_CONFIG_ENABLE_BENCHMARKING
 
+// Catch2 picks meter.runs() from its timing estimate, so a benchmark's payload can grow past what a
+// 32-bit process can allocate. Move it through one fixed buffer instead.
+static void drain(ip::tcp::socket &sock, std::size_t n) {
+	std::vector<char> buf(65536);
+	while (n) n -= asio::read(sock, asio::buffer(buf.data(), (std::min)(n, buf.size())));
+}
+
+static void fill(ip::tcp::socket &sock, std::size_t n) {
+	const std::vector<char> buf(65536, '\xab');
+	while (n) n -= asio::write(sock, asio::buffer(buf.data(), (std::min)(n, buf.size())));
+}
+
 TEST_CASE("streambuf throughput", "[streambuf][network]") {
 	asio::io_context io_ctx;
 	asio::executor_work_guard<asio::io_context::executor_type> work(io_ctx.get_executor());
@@ -323,8 +337,6 @@ TEST_CASE("streambuf throughput", "[streambuf][network]") {
 	asio::mutable_buffer bufs[] = {
 		asio::buffer(buf_small), asio::buffer(buf_medium), asio::buffer(buf_large)};
 
-	std::vector<char> dummy_buffer;
-
 	for (const auto &buf : bufs) {
 		for (std::size_t chunksize : {1U, 16U, 256U}) {
 			BENCHMARK_ADVANCED("Send;nchunk=" + std::to_string(chunksize) +
@@ -333,9 +345,7 @@ TEST_CASE("streambuf throughput", "[streambuf][network]") {
 			(Catch::Benchmark::Chronometer meter) {
 
 				const auto total_bytes = buf.size() * chunksize * meter.runs();
-				if (dummy_buffer.size() < total_bytes) dummy_buffer.resize(total_bytes);
-				auto fut = asio::async_read(
-					sock, asio::buffer(dummy_buffer.data(), total_bytes), asio::use_future);
+				auto fut = std::async(std::launch::async, [&]() { drain(sock, total_bytes); });
 
 				asio::steady_timer t(io_ctx, 5s);
 				t.async_wait([&](err_t ec) { REQUIRE(ec == asio::error::operation_aborted); });
@@ -347,7 +357,7 @@ TEST_CASE("streambuf throughput", "[streambuf][network]") {
 					sb_bench.pubsync();
 				});
 				// Wait for the read operations to finish
-				fut.wait();
+				fut.get();
 				t.cancel();
 			};
 		}
@@ -359,10 +369,7 @@ TEST_CASE("streambuf throughput", "[streambuf][network]") {
 							   ";n=" + std::to_string(chunksize * buf.size()))
 			(Catch::Benchmark::Chronometer meter) {
 				const auto total_bytes = buf.size() * chunksize * meter.runs();
-
-				if (dummy_buffer.size() < total_bytes) dummy_buffer.resize(total_bytes);
-				asio::async_write(sock, asio::buffer(dummy_buffer.data(), total_bytes),
-					[](err_t err, std::size_t /* unused */) { REQUIRE(!err); });
+				auto fut = std::async(std::launch::async, [&]() { fill(sock, total_bytes); });
 				std::this_thread::sleep_for(10ms);
 				asio::steady_timer t(io_ctx, 5s);
 				t.async_wait([&](err_t ec) { REQUIRE(ec == asio::error::operation_aborted); });
@@ -372,6 +379,7 @@ TEST_CASE("streambuf throughput", "[streambuf][network]") {
 						REQUIRE(res != std::streambuf::traits_type::eof());
 					}
 				});
+				fut.get();
 				t.cancel();
 			};
 		}
