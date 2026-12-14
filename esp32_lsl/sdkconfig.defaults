@@ -1,0 +1,9 @@
+# SPDX-License-Identifier: MIT
+# Discovery uses multicast; make sure IGMP and socket address reuse are on (IDF defaults).
+CONFIG_LWIP_IGMP=y
+CONFIG_LWIP_SO_REUSE=y
+# Larger TCP send window for streaming.
+CONFIG_LWIP_TCP_SND_BUF_DEFAULT=11520
+CONFIG_LWIP_TCP_WND_DEFAULT=11520
+# 1 ms ticks so the example's acquisition loop can run at a fine period.
+CONFIG_FREERTOS_HZ=1000

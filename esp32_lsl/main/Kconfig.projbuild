@@ -1,0 +1,20 @@
+# SPDX-License-Identifier: MIT
+menu "LSL example"
+
+    config EXAMPLE_WIFI_SSID
+        string "Wi-Fi SSID"
+        default "myssid"
+
+    config EXAMPLE_WIFI_PASSWORD
+        string "Wi-Fi password"
+        default "mypassword"
+
+    config EXAMPLE_STREAM_NAME
+        string "LSL stream name"
+        default "ESP32Sine"
+
+    config EXAMPLE_SRATE
+        int "Sampling rate (Hz)"
+        default 250
+
+endmenu
