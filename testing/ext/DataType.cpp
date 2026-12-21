@@ -3,6 +3,7 @@
 #include <catch2/catch_approx.hpp>
 #include <catch2/catch_template_test_macros.hpp>
 #include <catch2/catch_test_macros.hpp>
+#include <chrono>
 #include <cstdint>
 #include <cstring>
 #include <lsl_cpp.h>
@@ -159,4 +160,39 @@ TEST_CASE("Flush", "[datatransfer][basic]") {
 
 	pusher.join();
 	//sp.in_.set_postprocessing(lsl::post_none);
+}
+
+TEST_CASE("Vector chunk pulls can leave samples queued", "[datatransfer][chunk][basic]") {
+	auto sp = create_streampair(lsl::stream_info(
+		"bounded_chunk", "DataType", 2, lsl::IRREGULAR_RATE, lsl::cf_int32, "bounded_chunk"));
+	using Chunk = std::vector<std::vector<int32_t>>;
+	const Chunk sent{{1, -1}, {2, -2}, {3, -3}, {4, -4}, {5, -5}, {6, -6}};
+	const auto start = lsl::local_clock();
+	const std::vector<double> sent_times{
+		start, start + 1, start + 2, start + 3, start + 4, start + 5};
+	sp.out_.push_chunk(sent, sent_times);
+
+	auto &inlet = sp.in_;
+	const auto deadline = lsl::local_clock() + 2;
+	while (inlet.samples_available() < sent.size() && lsl::local_clock() < deadline)
+		std::this_thread::sleep_for(std::chrono::milliseconds(5));
+	REQUIRE(inlet.samples_available() == sent.size());
+
+	Chunk chunk;
+	std::vector<double> timestamps;
+	REQUIRE(inlet.pull_chunk(chunk, timestamps, 2));
+	CHECK(chunk == Chunk(sent.begin(), sent.begin() + 2));
+	CHECK(timestamps == std::vector<double>(sent_times.begin(), sent_times.begin() + 2));
+	CHECK(inlet.samples_available() == 4);
+
+	CHECK(inlet.pull_chunk(chunk, 1) == sent_times[2]);
+	CHECK(chunk == Chunk(1, sent[2]));
+	CHECK(inlet.pull_chunk<int32_t>(1) == Chunk(1, sent[3]));
+	CHECK(inlet.pull_chunk<int32_t>(0) == Chunk(sent.begin() + 4, sent.end()));
+	CHECK(inlet.samples_available() == 0);
+
+	CHECK_FALSE(inlet.pull_chunk(chunk, timestamps, 2));
+	CHECK(chunk.empty());
+	CHECK(timestamps.empty());
+	CHECK(inlet.pull_chunk(chunk, 2) == 0.0);
 }

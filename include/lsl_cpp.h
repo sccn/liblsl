@@ -919,6 +919,7 @@ public:
 	 * Recording applications can use a generous size here (leaving it to the network how to pack
 	 * things), while real-time applications may want a finer (perhaps 1-sample) granularity.
 	 * If left unspecified (=0), the sender determines the chunk granularity.
+	 * To limit how many samples a vector read returns, pass max_samples to pull_chunk().
 	 * @param recover Try to silently recover lost streams that are recoverable (=those that that
 	 * have a source_id set).
 	 * In all other cases (recover is false or the stream is not recoverable) functions may throw a
@@ -1218,59 +1219,59 @@ public:
 	// === Pulling a chunk of samples from the inlet ===
 	// =================================================
 
+	/// Pull all immediately available samples and their timestamps.
+	template <class T>
+	bool pull_chunk(std::vector<std::vector<T>> &chunk, std::vector<double> &timestamps) {
+		return pull_chunk(chunk, timestamps, 0);
+	}
+
 	/**
-	 * Pull a chunk of samples from the inlet.
-	 *
-	 * This is the most complete version, returning both the data and a timestamp for each sample.
+	 * Pull a chunk of samples from the inlet, with a timestamp for each sample.
 	 * @param chunk A vector of vectors to hold the samples.
 	 * @param timestamps A vector to hold the time stamps.
+	 * @param max_samples Maximum samples to pull. Use 0 to pull all immediately available samples.
+	 * Remaining samples are left in the inlet queue.
 	 * @return True if some data was obtained.
 	 * @throws lost_error (if the stream source has been lost).
 	 */
 	template <class T>
-	bool pull_chunk(std::vector<std::vector<T>> &chunk, std::vector<double> &timestamps) {
-		std::vector<T> sample;
-		chunk.clear();
-		timestamps.clear();
-		while (double ts = pull_sample(sample, 0.0)) {
-			chunk.push_back(sample);
-			timestamps.push_back(ts);
-		}
-		return !chunk.empty();
+	bool pull_chunk(std::vector<std::vector<T>> &chunk, std::vector<double> &timestamps,
+		std::size_t max_samples) {
+		return pull_vector_chunk(chunk, &timestamps, max_samples) != 0.0;
+	}
+
+	/// Pull all immediately available samples and return the latest sample's timestamp.
+	template <class T> double pull_chunk(std::vector<std::vector<T>> &chunk) {
+		return pull_chunk(chunk, 0);
 	}
 
 	/**
-	 * Pull a chunk of samples from the inlet.
-	 *
-	 * This version returns only the most recent sample's time stamp.
+	 * Pull a chunk of samples from the inlet and return the latest sample's timestamp.
 	 * @param chunk A vector of vectors to hold the samples.
+	 * @param max_samples Maximum samples to pull. Use 0 to pull all immediately available samples.
+	 * Remaining samples are left in the inlet queue.
 	 * @return The time when the most recent sample was captured
 	 *         on the remote machine, or 0.0 if no new sample was available.
-	 * @throws lost_error (if the stream source has been lost)
+	 * @throws lost_error (if the stream source has been lost).
 	 */
-	template <class T> double pull_chunk(std::vector<std::vector<T>> &chunk) {
-		double timestamp = 0.0;
-		std::vector<T> sample;
-		chunk.clear();
-		while (double ts = pull_sample(sample, 0.0)) {
-			chunk.push_back(sample);
-			timestamp = ts;
-		}
-		return timestamp;
+	template <class T>
+	double pull_chunk(std::vector<std::vector<T>> &chunk, std::size_t max_samples) {
+		return pull_vector_chunk(chunk, nullptr, max_samples);
 	}
 
+	/// Pull all immediately available samples without returning timestamps.
+	template <class T> std::vector<std::vector<T>> pull_chunk() { return pull_chunk<T>(0); }
+
 	/**
-	 * Pull a chunk of samples from the inlet.
-	 *
-	 * This function does not return time stamps for the samples. Invoked as: mychunk =
-	 * pull_chunk<float>();
+	 * Pull a chunk of samples from the inlet without returning timestamps.
+	 * @param max_samples Maximum samples to pull. Use 0 to pull all immediately available samples.
+	 * Remaining samples are left in the inlet queue.
 	 * @return A vector of vectors containing the obtained samples; may be empty.
-	 * @throws lost_error (if the stream source has been lost)
+	 * @throws lost_error (if the stream source has been lost).
 	 */
-	template <class T> std::vector<std::vector<T>> pull_chunk() {
+	template <class T> std::vector<std::vector<T>> pull_chunk(std::size_t max_samples) {
 		std::vector<std::vector<T>> result;
-		std::vector<T> sample;
-		while (pull_sample(sample, 0.0)) result.push_back(sample);
+		pull_chunk(result, max_samples);
 		return result;
 	}
 
@@ -1509,6 +1510,23 @@ public:
 	int32_t get_channel_count() const { return channel_count; }
 
 private:
+	template <class T>
+	double pull_vector_chunk(std::vector<std::vector<T>> &chunk, std::vector<double> *timestamps,
+		std::size_t max_samples) {
+		chunk.clear();
+		if (timestamps) timestamps->clear();
+		double latest_timestamp = 0.0;
+		std::vector<T> sample;
+		while (max_samples == 0 || chunk.size() < max_samples) {
+			const double timestamp = pull_sample(sample, 0.0);
+			if (timestamp == 0.0) break;
+			chunk.push_back(sample);
+			if (timestamps) timestamps->push_back(timestamp);
+			latest_timestamp = timestamp;
+		}
+		return latest_timestamp;
+	}
+
 	// The inlet is a non-copyable object.
 	stream_inlet(const stream_inlet &rhs);
 	stream_inlet &operator=(const stream_inlet &rhs);
