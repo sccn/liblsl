@@ -1,0 +1,56 @@
+name: Tested tree
+
+# Lets a push skip a workflow whose exact file tree already passed it. A pull request run tests
+# GitHub's merge of the branch into its base, so merging right after a green run (merge commit,
+# squash or rebase) pushes that very tree. Passing runs record their tree as an artifact named
+# passed-<workflow>-<tree>; a push looks that name up.
+# (fkirc/skip-duplicate-actions compared the branch tip's tree instead, which differs as soon as
+# the base has moved, so merged PRs re-ran everything.)
+
+on:
+  workflow_call:
+    inputs:
+      record:
+        description: Record this run's tree as passed instead of checking it
+        type: boolean
+        default: false
+    outputs:
+      should_skip:
+        value: ${{ jobs.tree.outputs.should_skip }}
+
+jobs:
+  tree:
+    runs-on: ubuntu-latest
+    outputs:
+      should_skip: ${{ steps.check.outputs.should_skip }}
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - id: mark
+        run: |
+          tree=$(gh api "repos/$GITHUB_REPOSITORY/commits/$GITHUB_SHA" --jq .commit.tree.sha)
+          workflow=$(basename "${GITHUB_WORKFLOW_REF%%@*}" .yml)
+          echo "name=passed-$workflow-$tree" >> "$GITHUB_OUTPUT"
+
+      - id: check
+        if: ${{ !inputs.record }}
+        env:
+          MARK: ${{ steps.mark.outputs.name }}
+        run: |
+          skip=false
+          if [[ "$GITHUB_EVENT_NAME" == push ]]; then
+            n=$(gh api "repos/$GITHUB_REPOSITORY/actions/artifacts?name=$MARK" --jq .total_count)
+            if [ "$n" -gt 0 ]; then skip=true; fi
+          fi
+          echo "$MARK found: $skip"
+          echo "should_skip=$skip" >> "$GITHUB_OUTPUT"
+
+      - if: inputs.record
+        run: echo "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" > passed
+
+      - if: inputs.record
+        uses: actions/upload-artifact@v7
+        with:
+          name: ${{ steps.mark.outputs.name }}
+          path: passed
+          retention-days: 90

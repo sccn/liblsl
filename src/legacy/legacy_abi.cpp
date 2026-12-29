@@ -5,6 +5,7 @@
 #include "../stream_info_impl.h"
 #include "../stream_inlet_impl.h"
 #include "../stream_outlet_impl.h"
+#include "../util/strfuns.hpp"
 #include <pugixml.hpp>
 #include <sstream>
 
@@ -172,7 +173,7 @@ LIBLSL_CPP_API std::vector<stream_info> lsl::resolve_streams(double wait_time) {
 
 LIBLSL_CPP_API std::vector<stream_info> lsl::resolve_stream(const std::string &prop, const std::string &value, int minimum, double timeout) {
 	resolver_impl resolver;
-	std::ostringstream os; os << "session_id='" << api_config::get_instance()->session_id() << "' and " << prop << "='" << value << "'";
+	std::ostringstream os; os << "session_id='" << api_config::get_instance()->session_id() << "' and " << prop << '=' << xpath_literal(value);
 	std::vector<stream_info_impl> tmp = resolver.resolve_oneshot(os.str(),minimum,timeout);
 	return std::vector<stream_info>(tmp.begin(),tmp.end());
 }
@@ -194,7 +195,7 @@ continuous_resolver::continuous_resolver(double forget_after):  impl_(new resolv
 }
 
 continuous_resolver::continuous_resolver(const std::string &prop, const std::string &value, double forget_after):  impl_(new resolver_impl()) { 
-	std::ostringstream os; os << "session_id='" << api_config::get_instance()->session_id() << "' and " << prop << "='" << value << "'";
+	std::ostringstream os; os << "session_id='" << api_config::get_instance()->session_id() << "' and " << prop << '=' << xpath_literal(value);
 	impl_->resolve_continuous(os.str(),forget_after);
 }
 

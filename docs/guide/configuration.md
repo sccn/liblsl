@@ -189,7 +189,7 @@ All times are in seconds unless stated otherwise. These settings are
 | `TimeProbeInterval` | `0.064` | Time between probes. |
 | `TimeProbeMaxRTT` | `0.128` | Extra time to wait for the last probe replies. |
 | `TimeSameClockDetection` | `1` | Report an exact 0 offset (uncertainty 0) when outlet and inlet run on the same OS instance and boot, so share one clock. `0` measures it like any other. |
-| `TimeDriftWindow` | `0` | Drift compensation: `time_correction()` (and so `proc_clocksync`) returns a robust line fit over the offsets measured in the last this many seconds, extrapolated to the time of the call, instead of the latest measurement. `0` turns it off; 60 is a good value. See [time synchronization](../internals/time_sync.md#drift-compensation-opt-in). |
+| `TimeDriftWindow` | `60.0` | Drift compensation: `time_correction()` (and so `proc_clocksync`) returns a robust line fit over the lowest-RTT quartile of probes measured in the last this many seconds, extrapolated to the query or sample time, instead of the latest measurement. `0` turns it off (returns the latest measurement). Consider `0` on hosts whose steady clock is actively steered (Linux under a PTP servo, large NTP slews after boot or resume): a sudden clock-rate change is followed more slowly. See [time synchronization](../internals/time_sync.md#drift-compensation). |
 | `TimeSameClockFallbackRounds` | `3` | For outlets from older liblsl versions, which don't announce their clock: report a 0 offset (uncertainty stays the measured round-trip time) once an outlet on this machine has been consistent with offset 0 for this many updates in a row. `0` turns it off; `TimeSameClockDetection = 0` also does. |
 | `OutletBufferReserveMs` | `5000` | Memory pre-allocated for samples in an outlet, in ms of data (regular-rate streams). |
 | `OutletBufferReserveSamples` | `128` | The same, in samples, for irregular-rate streams. |
@@ -226,9 +226,10 @@ PortRange = 16
 ```
 
 Use this on every machine in the lab. For an outlet to be reachable through a
-firewall, open TCP and UDP from `BasePort` to `BasePort + PortRange - 1`, and
-UDP on `MulticastPort`. A machine that only runs inlets needs the UDP range
-open for discovery replies.
+firewall, open inbound TCP and UDP from `BasePort` to `BasePort + PortRange - 1`,
+and UDP on `MulticastPort`. A machine that only runs inlets needs the UDP range
+open for multicast discovery replies, unless it discovers outlets via
+`KnownPeers` (see [Configure firewalls](#configure-firewalls)).
 
 ### Change the multicast scope
 
@@ -268,6 +269,65 @@ SessionID = lab-001b
 
 Anyone on the network can still see and capture the traffic. Use operating
 system and network settings to protect data.
+
+### Configure firewalls
+
+**Inlet-only hosts (`KnownPeers` trick):** Because liblsl sends unicast
+discovery queries from the same socket that receives replies, initiates TCP data
+connections outbound, and sends `LSL:timedata` clock-sync probes from its own
+UDP socket, a stateful firewall (including Windows Defender Firewall) allows the
+replies back automatically. On a machine that only runs inlets, listing the
+outlet hosts in `KnownPeers` (optionally with `ResolveScope = machine` under
+`[multicast]` to pin traffic to a specific lab interface) therefore works with
+**no inbound firewall rules** on the inlet host.
+
+This trick has three limitations:
+
+- **Outlet hosts still need inbound rules.** Outlets are passive servers
+  listening for unsolicited inbound UDP (discovery and `LSL:timedata`) and TCP
+  (metadata and data), so `KnownPeers` cannot bypass a firewall on the outlet
+  host.
+- **Only the port range is probed.** `KnownPeers` probes `BasePort` through
+  `BasePort + PortRange - 1` (16572–16603 by default) and does not probe
+  `MulticastPort` (16571). If a host runs enough concurrent outlets to overflow
+  the range onto random OS-chosen ports (`AllowRandomPorts = 1`), those
+  outlets will not be found via `KnownPeers`.
+- **Static peer list.** You must list each outlet host ahead of time. Multicast
+  discovery on an inlet host still requires an inbound rule for UDP
+  `BasePort`–`BasePort + PortRange - 1` because replies arrive from each
+  outlet's unicast address rather than the multicast group address.
+
+**Outlet hosts (subnet-scoped port rules):** Rather than disabling the firewall
+or relying on per-executable rules (which break across rebuilt binaries or
+Python environments, and never prompt in headless/SSH sessions on Windows), open
+the default LSL port range only to the lab subnet.
+
+On Windows (elevated PowerShell; replace `192.168.137.0/24` with your lab
+subnet):
+
+```powershell
+New-NetFirewallRule -DisplayName "LSL Inbound UDP (16571-16603)" `
+  -Direction Inbound -Protocol UDP -LocalPort 16571-16603 `
+  -RemoteAddress 192.168.137.0/24 -Profile Any -Action Allow
+New-NetFirewallRule -DisplayName "LSL Inbound TCP (16572-16603)" `
+  -Direction Inbound -Protocol TCP -LocalPort 16572-16603 `
+  -RemoteAddress 192.168.137.0/24 -Profile Any -Action Allow
+```
+
+Using `-RemoteAddress` with `-Profile Any` keeps the ports closed on untrusted
+networks while still working when Windows classifies a dedicated lab Ethernet
+link (with no default gateway) as an `Unidentified network` (`Public` profile).
+
+On Linux with `ufw`:
+
+```sh
+sudo ufw allow from 192.168.137.0/24 to any port 16571:16603 proto udp
+sudo ufw allow from 192.168.137.0/24 to any port 16572:16603 proto tcp
+```
+
+If you rely on fixed port rules, consider setting `AllowRandomPorts = 0` (and
+increasing `PortRange` if you run many outlets per host) so outlets never bind
+outside the allowed range.
 
 ### Discover streams over TCP
 

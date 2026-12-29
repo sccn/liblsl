@@ -35,6 +35,15 @@ endif()
 # interface for static consumers.
 target_link_libraries(lsl PRIVATE $<BUILD_INTERFACE:lslobj> ${lsllinklibs})
 
+# Export only the C API from ELF shared libraries. Hidden visibility doesn't reach a statically
+# linked C++ runtime (Android's default c++_static, the armhf legacy build's -static-libstdc++):
+# exported, its symbols can bind to another library in the process and mix two runtime versions.
+if(NOT LSL_BUILD_STATIC AND UNIX AND NOT APPLE AND NOT EMSCRIPTEN)
+    set(_lsl_exports "${CMAKE_CURRENT_SOURCE_DIR}/cmake/lsl_exports.map")
+    target_link_options(lsl PRIVATE "LINKER:--version-script=${_lsl_exports}")
+    set_property(TARGET lsl APPEND PROPERTY LINK_DEPENDS "${_lsl_exports}")
+endif()
+
 # Set the include directories for the lsl target.
 # Note: We had to link lslobj as a PRIVATE dependency, therefore we must manually expose the include directories
 if(APPLE AND LSL_FRAMEWORK)

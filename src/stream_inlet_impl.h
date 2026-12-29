@@ -43,7 +43,8 @@ public:
 		  data_receiver_(conn_, max_buflen, max_chunklen),
 		  postprocessor_([this]() { return time_receiver_.time_correction(5); },
 			  [this]() { return conn_.current_srate(); },
-			  [this]() { return time_receiver_.was_reset(); }) {
+			  [this]() { return time_receiver_.was_reset(); },
+			  [this]() { return time_receiver_.time_correction_model(5); }) {
 		ensure_lsl_initialized();
 		conn_.engage();
 	}
