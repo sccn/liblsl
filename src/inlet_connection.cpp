@@ -1,6 +1,7 @@
 #include "inlet_connection.h"
 #include "api_config.h"
 #include "resolver_impl.h"
+#include "util/strfuns.hpp"
 #include <asio/io_context.hpp>
 #include <asio/ip/address.hpp>
 #include <asio/ip/basic_resolver.hpp>
@@ -182,8 +183,10 @@ void inlet_connection::try_recover(const std::atomic<bool> *cancel) {
 				const char *channel_format_strings[] = {"undefined", "float32", "double64",
 					"string", "int32", "int16", "int8", "int64"};
 				query << "channel_count='" << host_info_.channel_count() << "'";
-				if (!host_info_.name().empty()) query << " and name='" << host_info_.name() << "'";
-				if (!host_info_.type().empty()) query << " and type='" << host_info_.type() << "'";
+				if (!host_info_.name().empty())
+					query << " and name=" << xpath_literal(host_info_.name());
+				if (!host_info_.type().empty())
+					query << " and type=" << xpath_literal(host_info_.type());
 				// for floating point values, str2double(double2str(fpvalue)) == fpvalue is most
 				// likely wrong and might lead to streams not being resolved.
 				// We accept that a lost stream might be replaced by a stream from the same host
@@ -192,7 +195,7 @@ void inlet_connection::try_recover(const std::atomic<bool> *cancel) {
 					query << " and nominal_srate='" << host_info_.nominal_srate() << "'";
 					*/
 				if (!host_info_.source_id().empty())
-					query << " and source_id='" << host_info_.source_id() << "'";
+					query << " and source_id=" << xpath_literal(host_info_.source_id());
 				query << " and channel_format='"
 					  << channel_format_strings[host_info_.channel_format()] << "'";
 			}

@@ -32,20 +32,10 @@ defaults:
 jobs:
   check_skip:
     name: Skip if already tested
-    runs-on: ubuntu-latest
     permissions:
       actions: read
       contents: read
-    outputs:
-      should_skip: ${{ steps.skip.outputs.should_skip }}
-    steps:
-      - id: skip
-        uses: fkirc/skip-duplicate-actions@b974a9395958c231af965b70070979a577efa578 # v5.3.2
-        with:
-          # Only skip pushes whose exact file tree already passed (e.g. a merged PR)
-          do_not_skip: '["pull_request", "workflow_dispatch", "schedule", "release"]'
-          skip_after_successful_duplicate: 'true'
-          concurrent_skipping: 'never'
+    uses: ./.github/workflows/tested-tree.yml
 
   build:
     name: ${{ matrix.config.name }}
@@ -101,6 +91,12 @@ jobs:
     - name: make
       run: cmake --build build --target install --config Release -j
 
+    - name: Check exported symbols
+      if: ${{ !matrix.config.static }}
+      run: |
+           scripts/check_exports.sh "$ANDROID_NDK_LATEST_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-nm" \
+                install/lib/liblsl.so
+
     # An app's CMakeLists.txt pulling liblsl in with FetchContent, as in an Android Studio project
     - name: Build a FetchContent consumer
       run: |
@@ -114,3 +110,13 @@ jobs:
       with:
         name: build-android-${{ matrix.config.abi }}-${{ matrix.config.toolchain }}-${{ matrix.config.api }}${{ matrix.config.static && '-static' || '' }}
         path: install
+
+  record_pass:
+    name: Record tested tree
+    needs: build
+    if: github.event_name == 'push' || github.event_name == 'pull_request'
+    permissions:
+      contents: read
+    uses: ./.github/workflows/tested-tree.yml
+    with:
+      record: true

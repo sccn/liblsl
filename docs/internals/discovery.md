@@ -321,11 +321,14 @@ Multicast also needs group membership (IGMP for IPv4, MLD for IPv6) to work on
 the network, and routers must forward the groups if the scope crosses subnets.
 
 On the **inlet** host, allow outbound UDP to 16571 and 16572-16603, outbound TCP
-to 16572-16603, and inbound UDP replies to 16572-16603 (the resolver's reply
-ports). For unicast queries the reply goes back to the port the query came
-from, so a stateful firewall can match it as a reply. For multicast and
-broadcast queries the reply comes from the outlet's own address, not from the
-address the query was sent to, so a rule for the inbound replies is needed.
+to 16572-16603, and—when using multicast or broadcast discovery—inbound UDP
+replies to 16572-16603 (the resolver's reply ports). For unicast (`KnownPeers`)
+queries, the reply goes back to the port the query came from, so a stateful
+firewall matches it as a reply and an inlet-only host needs no inbound rules at
+all (see [Configure firewalls](../guide/configuration.md#configure-firewalls)
+for limitations and subnet-scoped rule examples). For multicast and broadcast
+queries, the reply comes from the outlet's own address rather than the address
+the query was sent to, so a rule for the inbound replies is still needed.
 
 Ports outside the range appear only if the range is exhausted and
 `AllowRandomPorts` is on. Such sockets get OS-chosen ports that no fixed

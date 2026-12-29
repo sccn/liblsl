@@ -4,6 +4,7 @@
 #include "resolve_attempt_udp.h"
 #include "socket_utils.h"
 #include "stream_info_impl.h"
+#include "util/strfuns.hpp"
 #include <asio/io_context.hpp>
 #include <asio/ip/basic_resolver.hpp>
 #include <asio/ip/tcp.hpp>
@@ -116,7 +117,7 @@ std::string resolver_impl::build_query(const char *pred_or_prop, const char *val
 	query += api_config::get_instance()->session_id();
 	query += '\'';
 	if (pred_or_prop) (query += " and ") += pred_or_prop;
-	if (value) ((query += "='") += value) += '\'';
+	if (value) (query += '=') += xpath_literal(value);
 	return query;
 }
 
