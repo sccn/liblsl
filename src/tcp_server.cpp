@@ -864,6 +864,8 @@ void client_session::abort_on_peer_close(const std::shared_ptr<consumer_queue> &
 
 void client_session::transfer_samples_thread(std::shared_ptr<client_session> keepalive,
 	std::shared_ptr<consumer_queue> &&queue, int max_samples_per_chunk) {
+	// once a write is due, already queued samples are added to it up to this many bytes
+	constexpr std::size_t max_coalesced_bytes = 65536;
 	int samples_in_current_chunk = 0;
 	while (!serv_.expired() && !abort_transfer_.load(std::memory_order_relaxed)) {
 		try {
@@ -874,14 +876,22 @@ void client_session::transfer_samples_thread(std::shared_ptr<client_session> kee
 			// ignore blank samples (they are basically wakeup notifiers from someone's
 			// end_serving())
 			if (!samp) continue;
-			// serialize the sample into the stream
-			if (data_protocol_version_ >= 110)
-				samp->save_streambuf(
-					feedbuf_, data_protocol_version_, reverse_byte_order_, scratch_);
-			else
-				*outarch_ << *samp;
-			// if the sample is marked as force-push or the configured chunk size is reached
-			if (samp->pushthrough || ++samples_in_current_chunk >= max_samples_per_chunk) {
+			bool write_due = false;
+			do {
+				// serialize the sample into the stream
+				if (data_protocol_version_ >= 110)
+					samp->save_streambuf(
+						feedbuf_, data_protocol_version_, reverse_byte_order_, scratch_);
+				else
+					*outarch_ << *samp;
+				// if the sample is marked as force-push or the configured chunk size is reached
+				if (samp->pushthrough || ++samples_in_current_chunk >= max_samples_per_chunk)
+					write_due = true;
+				// One write per sample is slow, so also send what is already queued, but never wait
+				// for more. The feed has no chunk boundaries, so inlets can't tell the difference.
+			} while (write_due && feedbuf_.size() < max_coalesced_bytes &&
+					 (samp = queue->pop_sample(0.0)));
+			if (write_due) {
 				// send off the chunk that we aggregated so far
 				std::unique_lock<std::mutex> lock(completion_mut_);
 				transfer_completed_ = false;

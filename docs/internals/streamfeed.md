@@ -298,12 +298,17 @@ serializes them into a buffer. It sends the buffer when either:
 - the sample has the *pushthrough* flag set, or
 - the chunk has reached its maximum length.
 
+When a send is due, the thread first adds samples that are already waiting in the
+queue, until the queue is empty or the buffer reaches 64 KiB. It never waits for
+more samples, so a lone sample is still sent at once, but a burst doesn't cost one
+write per sample. The maximum chunk length therefore limits how long samples are
+held back, not how many are sent together. The inlet cannot tell the difference,
+because the feed has no chunk boundaries.
+
 `push_sample` sets pushthrough by default. `push_chunk` sets it only on the
 last sample. The maximum chunk length is the inlet's `Max-Chunk-Length` if it is
-non-zero, otherwise the TCP server's chunk size. Note: in current code the
-outlet passes its buffer size in samples as the server's chunk size, so the
-outlet's own `chunk_size` argument has no effect
-(`src/stream_outlet_impl.cpp`, outlet constructor).
+non-zero, otherwise the outlet's `chunk_size` argument. If both are 0, it is the
+outlet's buffer size in samples (`src/stream_outlet_impl.cpp`, outlet constructor).
 
 After the handshake the feed is one-way. The outlet keeps a 1-byte read pending
 on the socket. If that read completes (the inlet closed the connection or sent
