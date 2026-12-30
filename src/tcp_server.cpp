@@ -9,6 +9,7 @@
 #include "util/cast.hpp"
 #include "util/endian.hpp"
 #include "util/strfuns.hpp"
+#include <asio/executor_work_guard.hpp>
 #include <asio/io_context.hpp>
 #include <asio/ip/host_name.hpp>
 #include <asio/ip/tcp.hpp>
@@ -864,6 +865,8 @@ void client_session::abort_on_peer_close(const std::shared_ptr<consumer_queue> &
 
 void client_session::transfer_samples_thread(std::shared_ptr<client_session> keepalive,
 	std::shared_ptr<consumer_queue> &&queue, int max_samples_per_chunk) {
+	// a write started after teardown closed the socket still needs the IO thread to complete it
+	auto io_work = asio::make_work_guard(io_);
 	// once a write is due, already queued samples are added to it up to this many bytes
 	constexpr std::size_t max_coalesced_bytes = 65536;
 	int samples_in_current_chunk = 0;
@@ -918,6 +921,7 @@ void client_session::transfer_samples_thread(std::shared_ptr<client_session> kee
 		asio::error_code ec;
 		keepalive->sock_.cancel(ec);
 	});
+	io_work.reset(); // the outlet may destroy the IO context once the thread is counted out
 	// only after posting the cancel, so the outlet's final drain runs it
 	if (auto serv = serv_.lock()) {
 		std::lock_guard<std::mutex> lock(serv->transfer_mut_);
