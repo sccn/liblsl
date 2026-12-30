@@ -114,6 +114,15 @@ TEST_CASE("streambuf cancel connect()", "[streambuf][basic][network]") {
 	lsl::cancellable_streambuf busykeeper;
 	CHECK(busykeeper.connect(ep) != nullptr);
 #endif
+#ifdef __APPLE__
+	// macOS 27 resets connections to a busy socket instead of keeping them hanging. Connect to an
+	// unreachable address (TEST-NET-1, RFC 5737) there; this needs a default route.
+	bool finished = false;
+	ip::tcp::socket probe(io_ctx);
+	probe.async_connect(ep, [&finished](err_t) { finished = true; });
+	io_ctx.run_for(100ms);
+	if (finished) ep = ip::tcp::endpoint(ip::make_address("192.0.2.1"), 1);
+#endif
 	INFO("Thread 0: Remote socket should be busy");
 
 	cancel_streambuf(
