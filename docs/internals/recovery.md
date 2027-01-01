@@ -213,10 +213,11 @@ queries to ports `BasePort` to `BasePort + PortRange - 1` (16572 to 16603 by def
 outlet has its own service socket (`src/resolver_impl.cpp`, `resolver_impl` constructor). Each
 outlet takes one UDP port in that range per IP version, so two with IPv4 and IPv6. Resolvers also
 bind their reply socket in the same range while a query runs (`src/resolve_attempt_udp.cpp`).
-When the range is full and `AllowRandomPorts` is true (the default), a new outlet silently takes a
-random port (`src/socket_utils.cpp`, `bind_port_in_range_`). Peers that use unicast discovery
-never query that port. For streams on the same machine, the only remaining path is the shared
-multicast port (16571). A unicast query to that port reaches just one of the sockets bound
+When the range is full and `AllowRandomPorts` is true (the default), a new outlet takes a random
+port (`src/socket_utils.cpp`, `bind_port_in_range_`) and logs a warning (*"UDP service port ... is
+outside the configured port range"*; versions before 1.18 log nothing). Peers that use unicast
+discovery never query that port. For streams on the same machine, the only remaining path is the
+shared multicast port (16571). A unicast query to that port reaches just one of the sockets bound
 there, so only one such stream answers.
 
 **What to do.** Increase `PortRange` on all computers involved: the querying side probes the

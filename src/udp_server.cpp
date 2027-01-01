@@ -31,9 +31,11 @@ udp_server::udp_server(stream_info_impl_p info, asio::io_context &io, udp protoc
 	const auto *cfg = api_config::get_instance();
 	if (port < cfg->base_port() || port - cfg->base_port() >= cfg->port_range()) {
 		LOG_F(WARNING,
-			"%s: UDP discovery port %d is outside the configured PortRange "
-			"(BasePort %d, length %d). Unicast UDP discovery probes only the configured range.",
-			info_->name().c_str(), port, cfg->base_port(), cfg->port_range());
+			"%s: %s UDP service port %d is outside the configured port range (%d-%d), so this stream "
+			"may not be found via KnownPeers or ResolveScope=machine. Increase PortRange on all "
+			"computers involved, or close outlets that are no longer needed.",
+			info_->name().c_str(), protocol == udp::v4() ? "IPv4" : "IPv6", port, cfg->base_port(),
+			cfg->base_port() + cfg->port_range() - 1);
 	}
 	ts_caps_ = enable_socket_timestamps(*socket_);
 
