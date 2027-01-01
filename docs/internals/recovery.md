@@ -63,9 +63,29 @@ There are two paths.
    (default 15)? If both are true it calls `try_recover`. The data thread refreshes the receive
    time for every sample on streams up to 16 Hz, and for every 16th sample on faster streams.
 
-   The watchdog does not drop a working connection. If the stream's current UID is still found
-   on the network, `try_recover` returns and nothing changes. On a sparse marker stream the
-   watchdog therefore just sends a discovery query every 15 to 30 seconds.
+   If the stream's current UID is still found on the network, `try_recover` keeps the endpoint.
+   What happens next depends on the stream's nominal rate (`reconnect_if_stalled`):
+   - **Irregular rate** (for example a marker stream): nothing changes, because silence is
+     normal. On a sparse marker stream the watchdog just sends a discovery query every 15 to 30
+     seconds.
+   - **Regular rate**: the outlet is still running, so a regular stream that stays silent means
+     the data connection probably died without an error (see failure mode 4). If no data has
+     arrived by the time the resolve finishes, the watchdog logs *"No data from stream '...' for
+     over ... s although it is still online; the connection is probably dead, reconnecting..."*
+     and closes the data connection. The data thread then reconnects to the same address. For
+     streams slower than 10 samples per `WatchdogTimeThreshold`, the silence must also last at
+     least 10 sample intervals, and the log message names the threshold that was applied.
+
+     The watchdog can't tell a dead connection from an outlet that is merely paused (a device
+     app that creates its outlet before it starts acquiring, an unplugged device whose outlet
+     stays up). So it reconnects **once per silence episode**: after a stall reconnect it waits
+     until a sample has arrived (or `open_stream()` starts a new transmission) before it
+     reconnects again. A paused outlet therefore costs one reconnect, about
+     `WatchdogTimeThreshold` + 1 s into the pause, and after that only the usual discovery
+     query on every check. Samples pushed while that reconnect is in progress (about 1.5 s) go to
+     the old connection and are lost; samples pushed later arrive as normal. If the network is
+     still down when the data thread reconnects, the connection attempt fails through the normal
+     error path.
 
 ### What `try_recover` does
 
@@ -78,7 +98,8 @@ There are two paths.
    has **no timeout**, and collects replies for at least 1 s. It blocks until a matching stream
    appears or the resolve is cancelled.
 4. It compares the results with the current UID:
-   - **Current UID found**: the outlet is still there. Nothing to do.
+   - **Current UID found**: the outlet is still there. The endpoint stays the same. The watchdog
+     may still reconnect a silent regular-rate stream (see above).
    - **Exactly one other match**: the inlet adopts its address and ports, cancels all open
      connections of this inlet (so blocked reads wake up), and calls the recovery callbacks. The
      data thread then reconnects to the new address.
@@ -101,9 +122,10 @@ stateDiagram-v2
     Check --> Resolving: try_recover
     Resolving --> Resolving: no match yet (no timeout)
     Resolving --> Connected: current UID still present
+    Resolving --> Reconnect: current UID present, regular-rate stream still silent (once per silence)
     Resolving --> Resolving: several matches (warn, retry)
     Resolving --> Reconnect: exactly one new match
-    Reconnect --> Connected: new endpoint, reconnect
+    Reconnect --> Connected: reconnect (new or same endpoint)
     Lost --> [*]: lost_error on every call
 ```
 
@@ -187,21 +209,34 @@ outlet, so outlets on older versions answer the fixed queries. With an older inl
 
 ### 4. After a network interruption the inlet stays silent, but the stream is still listed
 
-**Cause.** The read on the data connection has no timeout. If the connection dies without the
-operating system reporting an error (the sender's computer lost power, or a router or firewall
-dropped the connection's state), the read waits for data that never comes. The watchdog does not
-help here: it only switches endpoints when the old UID has disappeared, and this outlet is still
-running. With recovery disabled there is no watchdog at all.
+**Cause.** The read on the data connection has no timeout of its own. If the connection dies
+without the operating system reporting an error (a "half-open" connection, for example after the
+sender's computer loses power, a cable is pulled, or a Wi-Fi or NAT entry drops), the read waits
+for data that never comes. Two mechanisms now end that wait:
 
-Data connections now use TCP keep-alive, so the operating system notices the dead connection
-after `TCPKeepAliveIdle + TCPKeepAliveInterval * TCPKeepAliveCount` seconds (30 by default) and
-the inlet reconnects. This failure mode remains with `TCPKeepAliveIdle = 0`, and with an outlet
-whose computer still answers but whose program has hung.
+- **TCP keep-alive**, for every stream. The operating system notices that the other computer no
+  longer answers after `TCPKeepAliveIdle + TCPKeepAliveInterval * TCPKeepAliveCount` seconds (30
+  by default), and the read fails. The inlet then reconnects, or is lost if recovery is disabled.
+- **The watchdog**, for **regular-rate** streams with recovery enabled. It reconnects a stream
+  that delivers no data while its UID is still online, once per silence episode (see "How an inlet
+  notices a broken connection"). This takes up to `WatchdogTimeThreshold` +
+  `WatchdogCheckInterval`, plus about 3 s for two resolves and the reconnect back-off (about 33 s
+  at most with the defaults). It also helps when the other computer still answers but no data
+  arrives.
 
-**What to do.** If you turned keep-alive off, or need to notice a stall sooner, watch for missing
-data in your application (use pull timeouts). When the stream
-goes silent but is still listed, call `close_stream()` and then `open_stream()` (or pull again),
-which opens a new connection, or recreate the inlet.
+Samples sent while the connection is dead are lost. What remains are **irregular-rate** streams
+and inlets with **recovery disabled** when the other computer still answers but no data arrives:
+liblsl can't tell that from normal silence. With `TCPKeepAliveIdle = 0`, those two cases are not
+covered at all.
+
+**What to do.** If 30 s is too long, lower the `TCPKeepAlive*` settings, and for regular streams
+also `WatchdogTimeThreshold` and `WatchdogCheckInterval`. Keep the watchdog threshold well above
+the longest normal gap between samples: above 16 Hz the receive time is only refreshed every 16th
+sample, and an outlet that pushes chunks less often than the threshold looks stalled between
+chunks, so a low threshold can reconnect a working bursty stream. Otherwise watch for missing data
+in your application (use pull timeouts). When the stream goes silent but is still listed, call
+`close_stream()` and then `open_stream()` (or pull again), which opens a new connection, or
+recreate the inlet.
 
 ### 5. Recovery waits forever when discovery is broken
 
@@ -277,6 +312,7 @@ contains the fix.
 | `close_stream()` could block while the inlet was recovering, and reopening a closed inlet was unsafe | #299: close interrupts the recovery wait, the back-off and pending `open_stream()` calls | 1.18 (beta 3) |
 | Destroying an outlet leaked its IO context, buffers and sample factory (#312) | #313 | 1.18 (beta 6) |
 | Destroying an outlet with connected inlets could leave transfer threads running past its IO threads | #316 | 1.18 (beta 6) |
+| A regular-rate inlet stalled forever after its data connection died silently while the outlet stayed online (#326) | The watchdog reconnects a silent regular-rate stream whose UID is still online, once per silence episode (`inlet_connection::reconnect_if_stalled`) | not released yet |
 | A data connection that died without an error left the inlet silent forever (failure mode 4) | TCP keep-alive on data connections (`src/socket_utils.cpp`) | not released yet |
 | A name, type or source_id containing `'` made resolve-by-property and recovery fail with "Invalid query" (failure mode 3, #325) | Values are quoted as XPath literals that can hold any character (`xpath_literal()` in `src/util/strfuns.cpp`) | not released yet |
 

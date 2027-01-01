@@ -243,7 +243,10 @@ TEST_CASE("outlet teardown with a stalled consumer", "[network]") {
 
 	std::vector<float> data(32);
 	for (int i = 0; i < 100000; ++i) outlet->push_sample(data);
+	const auto start = std::chrono::steady_clock::now();
 	outlet.reset();
+	// the destructor gives up on a hanging transfer thread after 2 s
+	CHECK(std::chrono::steady_clock::now() - start < std::chrono::seconds(2));
 	// give the detached transfer thread time to drop its queue
 	std::this_thread::sleep_for(std::chrono::milliseconds(200));
 }
