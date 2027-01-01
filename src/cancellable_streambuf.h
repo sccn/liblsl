@@ -50,7 +50,6 @@ public:
 	void cancel() override {
 		cancel_issued_ = true;
 		std::lock_guard<std::recursive_mutex> lock(cancel_mut_);
-		cancel_started_ = false;
 		asio::post(this->as_context(), [this]() { close_if_open(); });
 	}
 
@@ -101,10 +100,7 @@ public:
 protected:
 	/// Close the socket if it's open.
 	void close_if_open() {
-		if (!cancel_started_ && socket().is_open()) {
-			cancel_started_ = true;
-			socket().close();
-		}
+		if (socket().is_open()) socket().close();
 	}
 
 	/// Convenience method to call methods inherited from `Socket`
@@ -193,7 +189,6 @@ protected:
 	char get_buffer_[buffer_size], put_buffer_[buffer_size];
 	asio::error_code ec_;
 	std::atomic<bool> cancel_issued_{false};
-	bool cancel_started_{false};
 	std::recursive_mutex cancel_mut_;
 };
 } // namespace lsl
