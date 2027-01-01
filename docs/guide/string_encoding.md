@@ -10,7 +10,9 @@ C++ `std::string` sample overloads carry the length of each value. In C, use `ls
 
 ## Stream metadata
 
-Supply UTF-8 for stream names, types, source IDs, and text passed through the XML element API. liblsl uses pugixml's narrow-character API and serializes stream metadata as UTF-8 XML. The XML rules for names and text also apply.
+Supply UTF-8 for stream names, types, source IDs, and text passed through the XML element API. liblsl uses pugixml's narrow-character API and serializes stream metadata as UTF-8 XML, but it neither converts nor checks the text: the caller is responsible for supplying valid UTF-8. The XML rules for names and text also apply.
+
+Resolve queries need UTF-8 too. The values passed to `resolve_stream()` and the strings in predicates are compared with the metadata byte by byte, so a non-ASCII name in another encoding won't match.
 
 ## Local configuration paths
 
