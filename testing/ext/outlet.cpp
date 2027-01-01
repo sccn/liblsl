@@ -4,6 +4,7 @@
 #include <lsl_cpp.h>
 #include <memory>
 #include <thread>
+#include <vector>
 
 #ifndef _WIN32
 #include <fcntl.h>
@@ -201,6 +202,30 @@ TEST_CASE("outlet chunk_size sends samples pushed without pushthrough", "[outlet
 	outlet.push_sample(&sample, 0.0, false);
 	// a full chunk is sent (#327)
 	CHECK(inlet.pull_sample(&sample, 1, 2.0) != 0.0);
+}
+
+TEST_CASE("bursts to a max_chunklen=1 inlet arrive complete and in order", "[outlet][basic]") {
+	// #371: larger than the 64 KiB that are sent in one write
+	const int nchan = 64, nsamples = 2000;
+	lsl::stream_info info("burst_outlet", "Test", nchan, 1000, lsl::cf_int16, "burst_outlet");
+	lsl::stream_outlet outlet(info);
+	auto found = lsl::resolve_stream("name", info.name(), 1, 2.0);
+	REQUIRE(found.size() == 1);
+	lsl::stream_inlet inlet(found[0], 360, 1);
+	inlet.open_stream(2);
+	REQUIRE(outlet.wait_for_consumers(2));
+
+	std::vector<int16_t> sent(nchan * nsamples), received(nchan * nsamples);
+	for (std::size_t i = 0; i < sent.size(); ++i) sent[i] = static_cast<int16_t>(i % 32749);
+	// without pushthrough, only max_chunklen=1 gets the samples sent
+	outlet.push_chunk_multiplexed(sent.data(), sent.size(), 0.0, false);
+	CHECK(inlet.pull_chunk_multiplexed(received.data(), nullptr, received.size(), 0, 5.0) ==
+		  received.size());
+	CHECK(received == sent);
+
+	// a lone sample is not held back either
+	outlet.push_sample(sent.data(), 0.0, false);
+	CHECK(inlet.pull_sample(received.data(), nchan, 2.0) != 0.0);
 }
 
 TEST_CASE("outlet without chunk_size flushes at its buffer size", "[outlet][basic]") {
