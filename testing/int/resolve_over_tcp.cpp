@@ -1,6 +1,9 @@
 #include "api_config.h"
+#include <asio/io_context.hpp>
+#include <asio/ip/tcp.hpp>
 #include <catch2/catch_test_macros.hpp>
 #include <lsl_cpp.h>
+#include <string>
 #include <vector>
 
 // Verifies that lab.ResolveOverTCP discovers a local stream even when UDP discovery is fully
@@ -11,10 +14,20 @@
 // Sets the api_config singleton, so (like runtime_config) it lives in its own executable.
 
 TEST_CASE("ResolveOverTCP finds a local stream when UDP discovery is blind", "[resolver][tcp]") {
+	// Let the OS pick a free port. With a fixed range, earlier runs leave its ports in TIME_WAIT and
+	// the outlet then falls back to a random port, which isn't probed.
+	asio::io_context ctx;
+	const auto port =
+		asio::ip::tcp::acceptor(ctx, asio::ip::tcp::endpoint(asio::ip::tcp::v4(), 0))
+			.local_endpoint()
+			.port();
 	lsl::api_config::set_api_config_content(
 		"[ports]\n"
 		"IPv6 = disable\n"
-		"PortRange = 4\n"
+		"PortRange = 1\n"
+		"BasePort = " +
+		std::to_string(port) +
+		"\n"
 		"[multicast]\n"
 		"ResolveScope = machine\n"
 		"MachineAddresses = {}\n" // no multicast/broadcast discovery targets at all
