@@ -61,8 +61,7 @@ enum channel_format_t {
 	/// For universal numeric data as long as permitted by network & disk budget.
 	/// The largest representable integer is 53-bit.
 	cf_double64 = 2,
-	/// For variable-length ASCII strings or data blobs, such as video frames, complex event
-	/// descriptions, etc.
+	/// Variable-length byte sequences, such as UTF-8 text or binary data.
 	cf_string = 3,
 	/// For high-rate digitized formats that require 32-bit precision.
 	/// Depends critically on meta-data to represent meaningful units.
