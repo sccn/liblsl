@@ -263,7 +263,7 @@ public:
 	int inlet_buffer_reserve_samples() const { return inlet_buffer_reserve_samples_; }
 	/// Default socket receive buffer size, in bytes.
 	int socket_receive_buffer_size() const { return socket_receive_buffer_size_; }
-	/// Seconds a data connection may be idle before TCP keep-alive probes are sent (0 = off).
+	/// Seconds a data connection may be idle before TCP keep-alive probes are sent (0 = off, the default).
 	int tcp_keepalive_idle() const { return tcp_keepalive_idle_; }
 	/// Seconds between unanswered TCP keep-alive probes.
 	int tcp_keepalive_interval() const { return tcp_keepalive_interval_; }

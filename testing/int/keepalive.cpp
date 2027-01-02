@@ -21,8 +21,10 @@ static int get_tcp_option(tcp_socket &sock, int name) {
 #endif
 
 TEST_CASE("set_tcp_keepalive turns on keep-alive with the configured timing", "[network][basic]") {
+	lsl::api_config::set_api_config_content("[tuning]\n"
+											"TCPKeepAliveIdle = 10\n");
 	const auto *cfg = lsl::api_config::get_instance();
-	REQUIRE(cfg->tcp_keepalive_idle() > 0);
+	REQUIRE(cfg->tcp_keepalive_idle() == 10);
 
 	asio::io_context ctx;
 	tcp_acceptor acceptor(ctx, asio::ip::tcp::endpoint(asio::ip::address_v4::loopback(), 0));

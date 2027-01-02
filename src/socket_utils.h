@@ -108,6 +108,7 @@ bool parse_c_double(const char *&p, const char *end, double &out);
 
 /**
  * Turn on TCP keep-alive for a connected socket, timed by the TCPKeepAlive* [tuning] settings.
+ * Does nothing if TCPKeepAliveIdle is 0 (the default).
  *
  * Without it, a read on a connection whose peer vanished without closing it (power loss, a
  * cable pulled, a network that drops the connection's state) can block forever. With it, the

@@ -46,8 +46,8 @@ There are two paths.
 1. **An error on the connection.** The data thread (`data_receiver::data_thread`) and the
    metadata thread (`info_receiver::info_thread`) call `try_recover_from_error` when:
    - the socket reports an error (connection refused, reset or closed, or timed out because the
-     other side stopped answering TCP keep-alive probes; see `TCPKeepAlive*` in the
-     configuration);
+     other side stopped answering TCP keep-alive probes; these are off by default, see
+     `TCPKeepAliveIdle` in the configuration);
    - the outlet answers the handshake with `404`, which means the address no longer serves the
      UID the inlet asked for (logged as *"likely outdated"*);
    - the UID in the handshake reply does not match;
@@ -212,27 +212,32 @@ outlet, so outlets on older versions answer the fixed queries. With an older inl
 **Cause.** The read on the data connection has no timeout of its own. If the connection dies
 without the operating system reporting an error (a "half-open" connection, for example after the
 sender's computer loses power, a cable is pulled, or a Wi-Fi or NAT entry drops), the read waits
-for data that never comes. Two mechanisms now end that wait:
+for data that never comes. Two mechanisms can end that wait:
 
-- **TCP keep-alive**, for every stream. The operating system notices that the other computer no
-  longer answers after `TCPKeepAliveIdle + TCPKeepAliveInterval * TCPKeepAliveCount` seconds (30
-  by default), and the read fails. The inlet then reconnects, or is lost if recovery is disabled.
 - **The watchdog**, for **regular-rate** streams with recovery enabled. It reconnects a stream
   that delivers no data while its UID is still online, once per silence episode (see "How an inlet
   notices a broken connection"). This takes up to `WatchdogTimeThreshold` +
   `WatchdogCheckInterval`, plus about 3 s for two resolves and the reconnect back-off (about 33 s
-  at most with the defaults). It also helps when the other computer still answers but no data
-  arrives.
+  at most with the defaults).
+- **TCP keep-alive**, for every stream, but **off by default**. With `TCPKeepAliveIdle` set, the
+  operating system notices that the other computer no longer answers after `TCPKeepAliveIdle +
+  TCPKeepAliveInterval * TCPKeepAliveCount` seconds (30 with `TCPKeepAliveIdle = 10`), and the
+  read fails. The inlet then reconnects, or is lost if recovery is disabled.
 
-Samples sent while the connection is dead are lost. What remains are **irregular-rate** streams
-and inlets with **recovery disabled** when the other computer still answers but no data arrives:
-liblsl can't tell that from normal silence. With `TCPKeepAliveIdle = 0`, those two cases are not
-covered at all.
+So by default, **irregular-rate** streams, where silence can be normal, and inlets with **recovery
+disabled** can still wait forever. Keep-alive covers them, unless the other computer still answers
+but no data arrives: liblsl can't tell that from normal silence.
 
-**What to do.** If 30 s is too long, lower the `TCPKeepAlive*` settings, and for regular streams
-also `WatchdogTimeThreshold` and `WatchdogCheckInterval`. Keep the watchdog threshold well above
-the longest normal gap between samples: above 16 Hz the receive time is only refreshed every 16th
-sample, and an outlet that pushes chunks less often than the threshold looks stalled between
+Keep-alive is off because it also ends connections that a network dropout only interrupts. Without
+it, TCP can deliver the samples that were sent during the dropout once the network is back. With
+it, a dropout longer than the time above ends the connection, and those samples are lost. A
+reconnect by the watchdog loses them too.
+
+**What to do.** For irregular-rate streams, or with recovery disabled, set `TCPKeepAliveIdle` if
+noticing a dead connection matters more than getting late samples. For regular streams, lower
+`WatchdogTimeThreshold` and `WatchdogCheckInterval` if 30 s is too long. Keep the threshold well
+above the longest normal gap between samples: above 16 Hz the receive time is only refreshed every
+16th sample, and an outlet that pushes chunks less often than the threshold looks stalled between
 chunks, so a low threshold can reconnect a working bursty stream. Otherwise watch for missing data
 in your application (use pull timeouts). When the stream goes silent but is still listed, call
 `close_stream()` and then `open_stream()` (or pull again), which opens a new connection, or
@@ -313,7 +318,7 @@ contains the fix.
 | Destroying an outlet leaked its IO context, buffers and sample factory (#312) | #313 | 1.18 (beta 6) |
 | Destroying an outlet with connected inlets could leave transfer threads running past its IO threads | #316 | 1.18 (beta 6) |
 | A regular-rate inlet stalled forever after its data connection died silently while the outlet stayed online (#326) | The watchdog reconnects a silent regular-rate stream whose UID is still online, once per silence episode (`inlet_connection::reconnect_if_stalled`) | not released yet |
-| A data connection that died without an error left the inlet silent forever (failure mode 4) | TCP keep-alive on data connections (`src/socket_utils.cpp`) | not released yet |
+| A data connection that died without an error left the inlet silent forever (failure mode 4) | Optional TCP keep-alive on data connections, off by default (`TCPKeepAliveIdle`, `src/socket_utils.cpp`) | not released yet |
 | A name, type or source_id containing `'` made resolve-by-property and recovery fail with "Invalid query" (failure mode 3, #325) | Values are quoted as XPath literals that can hold any character (`xpath_literal()` in `src/util/strfuns.cpp`) | not released yet |
 
 Failure mode 6 above is what remains of the #282 problem: it no longer happens while every outlet
