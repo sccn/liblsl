@@ -53,11 +53,6 @@ jobs:
           - {name: "Ubuntu 24.04 static, system pugixml", os: ubuntu-24.04, linkage: static, args: "-DLSL_FETCH_PUGIXML=OFF"}
           - {name: "Ubuntu 24.04 shared, /usr/local", os: ubuntu-24.04, linkage: shared, system: true}
           - {name: "Ubuntu 24.04 arm64 shared", os: ubuntu-24.04-arm, linkage: shared}
-          - {name: "macOS framework shared", os: macos-latest, linkage: shared}
-          - {name: "macOS framework static", os: macos-latest, linkage: static}
-          - {name: "macOS framework shared, /usr/local", os: macos-latest, linkage: shared, system: true}
-          - {name: "macOS dylib shared", os: macos-latest, linkage: shared, args: "-DLSL_FRAMEWORK=OFF"}
-          - {name: "macOS dylib static", os: macos-latest, linkage: static, args: "-DLSL_FRAMEWORK=OFF"}
           - {name: "macOS x86_64 framework shared", os: macos-15-intel, linkage: shared}
           - {name: "Windows MSVC x64 shared", os: windows-latest, linkage: shared}
           - {name: "Windows MSVC x64 static", os: windows-latest, linkage: static}
@@ -78,6 +73,36 @@ jobs:
           PREFIX: ${{ matrix.system && 'system' || '' }}
           SUDO: ${{ matrix.system && 'sudo' || '' }}
         run: testing/consumer/test_consumers.sh ${{ matrix.linkage }} ${{ matrix.args }}
+
+  macos:
+    # sccn's repositories share 5 macOS runners, so one job tests every arm64 configuration.
+    name: macOS arm64
+    needs: check_skip
+    if: needs.check_skip.outputs.should_skip != 'true'
+    runs-on: macos-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - name: Framework shared
+        run: testing/consumer/test_consumers.sh shared
+      - name: Framework static
+        if: ${{ !cancelled() }}
+        run: testing/consumer/test_consumers.sh static
+      - name: Dylib shared
+        if: ${{ !cancelled() }}
+        run: testing/consumer/test_consumers.sh shared -DLSL_FRAMEWORK=OFF
+      - name: Dylib static
+        if: ${{ !cancelled() }}
+        run: testing/consumer/test_consumers.sh static -DLSL_FRAMEWORK=OFF
+      # Keep this last: the other configurations could find what it installs.
+      - name: Framework shared, /usr/local
+        if: ${{ !cancelled() }}
+        env:
+          PREFIX: system
+          SUDO: sudo
+        run: testing/consumer/test_consumers.sh shared
 
   container:
     # Distribution toolchains and CMake versions; Fedora installs to lib64.
@@ -154,7 +179,7 @@ jobs:
 
   record_pass:
     name: Record tested tree
-    needs: [native, container, mingw]
+    needs: [native, macos, container, mingw]
     if: github.event_name == 'push' || github.event_name == 'pull_request'
     permissions:
       contents: read
