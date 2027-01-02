@@ -105,6 +105,17 @@ void drain_tx_timestamps(udp_socket &sock, std::vector<std::pair<uint32_t, doubl
 int format_c_double(char *buf, std::size_t cap, double val);
 bool parse_c_int(const char *&p, const char *end, int &out);
 bool parse_c_double(const char *&p, const char *end, double &out);
+
+/**
+ * Turn on TCP keep-alive for a connected socket, timed by the TCPKeepAlive* [tuning] settings.
+ * Does nothing if TCPKeepAliveIdle is 0 (the default).
+ *
+ * Without it, a read on a connection whose peer vanished without closing it (power loss, a
+ * cable pulled, a network that drops the connection's state) can block forever. With it, the
+ * OS probes the idle connection and fails pending reads once the peer stops answering.
+ * Failures are logged, not thrown: the connection works without keep-alive, just as before.
+ */
+void set_tcp_keepalive(tcp_socket &sock);
 } // namespace lsl
 
 #endif

@@ -116,6 +116,10 @@ target_link_libraries(lsl_test_time_config PRIVATE lslobj lslboost common catch_
 add_executable(lsl_test_time_receiver int/time_receiver_drift.cpp)
 target_link_libraries(lsl_test_time_receiver PRIVATE lslobj lslboost common catch_main)
 
+# keepalive test sets the api_config singleton, so it lives in its own executable.
+add_executable(lsl_test_keepalive int/keepalive.cpp)
+target_link_libraries(lsl_test_keepalive PRIVATE lslobj lslboost common catch_main)
+
 # resolve_bad_interface test sets the api_config singleton, so it lives in its own executable.
 add_executable(lsl_test_resolve_bad_interface int/resolve_bad_interface.cpp)
 target_link_libraries(lsl_test_resolve_bad_interface PRIVATE lslobj lslboost common catch_main)
@@ -151,7 +155,7 @@ if(LSL_BENCHMARKS)
 	)
 endif()
 
-set(LSL_TESTS lsl_test_exported lsl_test_internal lsl_test_runtime_config lsl_test_resolve_bad_interface lsl_test_resolve_machine lsl_test_resolve_over_tcp lsl_test_resolve_query_port lsl_test_time_config lsl_test_time_receiver lsl_test_inlet_stall)
+set(LSL_TESTS lsl_test_exported lsl_test_internal lsl_test_runtime_config lsl_test_resolve_bad_interface lsl_test_resolve_machine lsl_test_resolve_over_tcp lsl_test_resolve_query_port lsl_test_time_config lsl_test_time_receiver lsl_test_inlet_stall lsl_test_keepalive)
 if(LSL_LEGACY_CPP_ABI)
 	add_executable(lsl_test_legacy_int8 int/legacy_int8.cpp)
 	target_link_libraries(lsl_test_legacy_int8 PRIVATE lslobj lslboost catch_main)

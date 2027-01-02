@@ -24,4 +24,6 @@ TEST_CASE("runtime config content overrides defaults", "[api_config][runtime_con
 	CHECK(cfg->watchdog_time_threshold() == 7.5);
 	// SyncSendTimeout was not set, so it defaults to the reconnect watchdog threshold.
 	CHECK(cfg->sync_send_timeout() == 7.5);
+	// TCP keep-alive is opt-in: it ends connections that a long network dropout only interrupts
+	CHECK(cfg->tcp_keepalive_idle() == 0);
 }
